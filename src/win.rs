@@ -315,6 +315,8 @@ mod tests {
 
 #[link(name="user32")]
 extern "system" {
+    fn SetPropW(hwnd:isize,key:*const u16,value:isize)->i32;
+    fn RemovePropW(hwnd:isize,key:*const u16)->isize;
     fn CreatePopupMenu()->isize;
     fn DestroyMenu(menu:isize)->i32;
     fn AppendMenuW(menu:isize,flags:u32,id:usize,text:*const u16)->i32;
@@ -375,6 +377,18 @@ pub fn focus_title(title:&str) {
 
 // Owned by the guard process. Temporarily expose the real notification area
 // so Explorer continues to handle app-specific clicks, menus and overflow.
+fn clip_marker()->Vec<u16> { wide(OsStr::new("PanelTask.RuntimeTray")) }
+
+pub fn recover_shell() {
+    let hwnd=shell();
+    if hwnd!=0 {
+        unsafe {
+            if RemovePropW(hwnd,clip_marker().as_ptr())!=0 { SetWindowRgn(hwnd,0,1); }
+        }
+        show(hwnd,true);
+    }
+}
+
 pub struct TrayClip { hwnd:isize, expected:isize }
 impl TrayClip {
     pub fn install(hwnd:isize)->Option<Self> {
@@ -400,7 +414,8 @@ impl TrayClip {
             }
             DeleteObject(previous);
             let region=CreateRectRgn(x,0,w,h);
-            if region==0 || SetWindowRgn(hwnd,region,1)==0 {
+            if region==0 || SetPropW(hwnd,clip_marker().as_ptr(),1)==0 || SetWindowRgn(hwnd,region,1)==0 {
+                RemovePropW(hwnd,clip_marker().as_ptr());
                 DeleteObject(region);
                 DeleteObject(expected);
                 return None
@@ -417,8 +432,39 @@ impl Drop for TrayClip {
                 && EqualRgn(current,self.expected)!=0 {
                 SetWindowRgn(self.hwnd,0,1);
             }
+            if shell()==self.hwnd { RemovePropW(self.hwnd,clip_marker().as_ptr()); }
             DeleteObject(current);
             DeleteObject(self.expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    #[link(name="user32")]
+    extern "system" {
+        fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,
+            x:i32,y:i32,w:i32,h:i32,parent:isize,menu:isize,instance:isize,param:usize)->isize;
+        fn DestroyWindow(hwnd:isize)->i32;
+        fn PeekMessageW(msg:*mut usize,hwnd:isize,first:u32,last:u32,remove:u32)->i32;
+    }
+
+    #[test]
+    fn close_posts_wm_close_only_to_matched_process() {
+        unsafe {
+            let class=wide(OsStr::new("STATIC"));
+            let hwnd=CreateWindowExW(0,class.as_ptr(),std::ptr::null(),0x80000000,
+                0,0,90,50,0,0,0,0);
+            assert_ne!(hwnd,0);
+            let mut task=Task { id:hwnd,pid:0,title:String::new(),path:PathBuf::new() };
+            let mut msg=[0usize;12];
+            assert!(!request_close(&task));
+            assert_eq!(PeekMessageW(msg.as_mut_ptr(),hwnd,16,16,1),0);
+            task.pid=std::process::id();
+            assert!(request_close(&task));
+            assert_ne!(PeekMessageW(msg.as_mut_ptr(),hwnd,16,16,1),0);
+            DestroyWindow(hwnd);
         }
     }
 }

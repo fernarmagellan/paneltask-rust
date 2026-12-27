@@ -20,10 +20,13 @@ fn main()->eframe::Result<()> {
             if let Some(pid)=args.next().and_then(|s|s.parse().ok()) { shell::watch(pid); }
             return Ok(())
         }
-        Some("--restore")=>{ win::show(win::shell(),true); return Ok(()) }
+        Some("--restore")=>{ win::recover_shell(); return Ok(()) }
         _=>()
     }
-    if !win::first_instance() { return Ok(()) }
+    if !win::first_instance() {
+        shell::SettingsSignal::new().request();
+        return Ok(())
+    }
     let viewport=ViewportBuilder::default().with_title("PanelTask")
         .with_decorations(false).with_transparent(true).with_resizable(false)
         .with_always_on_top().with_taskbar(false).with_inner_size([320.,64.]);
@@ -32,6 +35,7 @@ fn main()->eframe::Result<()> {
 }
 
 struct Panel {
+    settings_signal:shell::SettingsSignal,
     hwnd:isize, raise:bool, start:start::Start, tray_until:Option<Instant>,
     cfg:Config, open:bool, page:usize, message:String,
     icons:HashMap<PathBuf,Option<TextureHandle>>, tasks:Vec<win::Task>,
@@ -47,7 +51,7 @@ impl Panel {
             Ok(c)=>(c,String::new()),
             Err(e)=>(Config::default(),format!("Ошибка чтения настроек: {e}"))
         };
-        Self { hwnd:0,raise:false,start:start::Start::default(),tray_until:None,
+        Self { settings_signal:shell::SettingsSignal::new(),hwnd:0,raise:false,start:start::Start::default(),tray_until:None,
             cfg,open:!message.is_empty(),page:0,message,icons:HashMap::new(),
             tasks:vec![],poll:Instant::now()-Duration::from_secs(1),active:0,
             appbar:win::AppBar::default(),guard:shell::Guard::default(),dirty:None,
@@ -177,6 +181,7 @@ fn ink(c:&Config)->Color32 {
 impl eframe::App for Panel {
     fn clear_color(&self,_:&Visuals)->[f32;4] { [0.;4] }
     fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame) {
+        if self.settings_signal.take() { self.preferences(); }
         if self.tray_until.is_some_and(|end|Instant::now()>=end) || !self.cfg.replace {
             self.tray_until=None;
         }
@@ -224,5 +229,35 @@ impl eframe::App for Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         if self.dirty.is_some() { self.persist(); }
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    #[test]
+    fn dock_button_opens_preferences_and_requests_focus() {
+        let ctx=Context::default();
+        let mut panel=Panel::new();
+        panel.cfg=Config::default();
+        panel.cfg.pins.clear();
+        panel.open=false;
+        let at=pos2(26.,26.);
+        let mut frame=|events| {
+            let input=RawInput {
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(220.,52.))),
+                events,..Default::default()
+            };
+            let _=ctx.run(input,|ctx|{
+                CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|panel.dock(ui));
+            });
+        };
+        frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true,false] {
+            frame(vec![Event::PointerButton{ pos:at,button:PointerButton::Primary,
+                pressed,modifiers:Modifiers::default() }]);
+        }
+        assert!(panel.open && panel.raise);
     }
 }

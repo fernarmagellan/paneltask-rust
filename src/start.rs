@@ -68,6 +68,7 @@ impl Panel {
         let size=vec2((r-l-24.).clamp(280.,480.),(b-top-20.).clamp(240.,540.));
         let opening=self.start.focus;
         let mut selected=None;
+        let mut context_path=None;
         let mut prefs=false;
         let mut tray=false;
         let mut system=false;
@@ -129,7 +130,10 @@ impl Panel {
                                     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
                                         rect.center()+vec2(0.,18.),Align2::CENTER_CENTER,
                                         name.chars().take(11).collect::<String>(),FontId::proportional(12.),Color32::WHITE);
-                                    if resp.on_hover_text(name).clicked() { selected=Some(path.clone()); }
+                                    let resp=resp.on_hover_text(name);
+                                    if resp.secondary_clicked() || (resp.clicked() && ui.input(|i|i.modifiers.ctrl)) {
+                                        context_path=Some(path.clone());
+                                    } else if resp.clicked() { selected=Some(path.clone()); }
                                 }
                             });
                         }
@@ -148,6 +152,10 @@ impl Panel {
                 });
             });
         if opening { win::focus_title(TITLE); self.start.focus=false; }
+        if let Some(path)=context_path {
+            self.start.visible=false;
+            self.app_menu(&path,None);
+        }
         if selected.is_some() || prefs || system || tray { self.start.visible=false; }
         if let Some(path)=selected { self.launch(&path); }
         if prefs { self.preferences(); }

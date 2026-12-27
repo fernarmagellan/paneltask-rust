@@ -47,7 +47,7 @@ impl Guard {
         if let Some((child,_,_))=self.0.as_mut() {
             if child.try_wait()?.is_some() {
                 self.stop();
-                win::show(win::shell(),true);
+                win::recover_shell();
                 return Err(io::Error::other("Ошибка восстановления панели Windows"))
             }
         }
@@ -139,4 +139,22 @@ fn tray_preview_returns_to_dock_and_restores_on_exit() {
     manage(||ticks.next().is_some(),||7,|_|true,|_,v|calls.push(v),
         ||preview.next().unwrap(),|_|None::<()>);
     assert_eq!(calls,[false,true,false,true]);
+}
+
+// A second launch asks the running UI to restore its settings window.
+pub struct SettingsSignal(isize);
+impl SettingsSignal {
+    pub fn new()->Self {
+        let key:Vec<u16>=r"Local\PanelTask.ShowSettings".encode_utf16().chain([0]).collect();
+        Self(unsafe { CreateEventW(0,0,0,key.as_ptr()) })
+    }
+    pub fn request(&self) {
+        if self.0!=0 { unsafe { SetEvent(self.0); } }
+    }
+    pub fn take(&self)->bool {
+        self.0!=0 && unsafe { WaitForSingleObject(self.0,0)==0 }
+    }
+}
+impl Drop for SettingsSignal {
+    fn drop(&mut self) { if self.0!=0 { unsafe { CloseHandle(self.0); } } }
 }
