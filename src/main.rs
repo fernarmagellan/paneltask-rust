@@ -3,6 +3,8 @@ mod config;
 mod status;
 mod shell;
 mod bar;
+mod start;
+mod actions;
 mod win;
 mod settings;
 
@@ -30,6 +32,7 @@ fn main()->eframe::Result<()> {
 }
 
 struct Panel {
+    hwnd:isize, raise:bool, start:start::Start, tray_until:Option<Instant>,
     cfg:Config, open:bool, page:usize, message:String,
     icons:HashMap<PathBuf,Option<TextureHandle>>, tasks:Vec<win::Task>,
     poll:Instant, active:isize, appbar:win::AppBar,
@@ -44,7 +47,8 @@ impl Panel {
             Ok(c)=>(c,String::new()),
             Err(e)=>(Config::default(),format!("Ошибка чтения настроек: {e}"))
         };
-        Self { cfg,open:!message.is_empty(),page:0,message,icons:HashMap::new(),
+        Self { hwnd:0,raise:false,start:start::Start::default(),tray_until:None,
+            cfg,open:!message.is_empty(),page:0,message,icons:HashMap::new(),
             tasks:vec![],poll:Instant::now()-Duration::from_secs(1),active:0,
             appbar:win::AppBar::default(),guard:shell::Guard::default(),dirty:None,
             status:status::Status::default(),updates:status::start(),language:String::new(),
@@ -65,7 +69,7 @@ impl Panel {
         let c=&self.cfg;
         let scale=ctx.pixels_per_point();
         let [width_px,height_px]=win::screen();
-        let [left,_,right,bottom]=if c.replace { [0,0,width_px,height_px] } else { win::work_area() };
+        let [left,_,right,bottom]=if c.replace && self.tray_until.is_none() { [0,0,width_px,height_px] } else { win::work_area() };
         let count=(c.pins.len()+self.tasks.len()+1) as f32;
         let width=((count*(c.size+12.+c.gap)-c.gap+2.*c.padding)*scale).ceil() as i32;
         let width=width.clamp(1,(right-left).max(1));
@@ -74,6 +78,7 @@ impl Panel {
         let x=match c.align {0=>left+offset,2=>right-width-offset,_=>(left+right-width)/2};
         let handle=frame.window_handle().unwrap();
         let RawWindowHandle::Win32(raw)=handle.as_raw() else { return };
+        self.hwnd=raw.hwnd.get();
         win::place(raw.hwnd.get(),x.clamp(left,(right-width).max(left)),bottom-height-offset,width,height);
         let actual=ctx.screen_rect().size();
         let key=Id::new("region");
@@ -105,7 +110,7 @@ impl Panel {
         }).as_ref().map(TextureHandle::id)
     }
 
-    fn button(&mut self,ui:&mut Ui,path:Option<&Path>,title:&str,active:bool)->bool {
+    fn button(&mut self,ui:&mut Ui,path:Option<&Path>,title:&str,active:bool)->Response {
         let tex=path.and_then(|p|self.texture(ui.ctx(),p));
         let c=&self.cfg;
         let (rect,r)=ui.allocate_exact_size(Vec2::splat(c.size+12.),Sense::click());
@@ -126,7 +131,7 @@ impl Panel {
         if active {
             p.rect_filled(Rect::from_center_size(rect.center_bottom()-vec2(0.,1.),vec2(15.,3.)),2.,Color32::from_rgb(c.accent[0],c.accent[1],c.accent[2]));
         }
-        r.on_hover_text(title).clicked()
+        r.on_hover_text(title)
     }
 
     fn dock(&mut self,ui:&mut Ui) {
@@ -143,24 +148,20 @@ impl Panel {
         ui.spacing_mut().item_spacing.x=c.gap;
         ui.horizontal_centered(|ui|{
             ui.add_space(padding);
-            if self.button(ui,None,"Настройки PanelTask",false) { self.open=true; }
+            let menu=self.button(ui,None,"Настройки · правая кнопка открывает меню",false);
+            if menu.secondary_clicked() || (menu.clicked() && ui.input(|i|i.modifiers.ctrl)) {
+                self.dock_menu();
+            } else if menu.clicked() {
+                self.preferences();
+            }
             ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui,|ui|{
                 ui.horizontal_centered(|ui|{
                     for path in self.cfg.pins.clone() {
-                        let title=path.file_stem().unwrap_or_default().to_string_lossy();
-                        if self.button(ui,Some(&path),&title,false) {
-                            if let Err(e)=std::process::Command::new(&path).spawn() {
-                                self.message=format!("{title}: {e}"); self.open=true;
-                            }
-                        }
+                        self.dock_item(ui,&path,None);
                     }
                     for task in self.tasks.clone() {
-                        let active=self.active==task.id;
-                        if self.button(ui,Some(&task.path),&task.title,active) {
-                            win::select(task.id,active);
-                            self.active=if active {0} else {task.id};
-                        }
+                        self.dock_item(ui,&task.path,Some(&task));
                     }
                     ui.add_space(padding);
                 });
@@ -176,11 +177,26 @@ fn ink(c:&Config)->Color32 {
 impl eframe::App for Panel {
     fn clear_color(&self,_:&Visuals)->[f32;4] { [0.;4] }
     fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame) {
+        if self.tray_until.is_some_and(|end|Instant::now()>=end) || !self.cfg.replace {
+            self.tray_until=None;
+        }
+        if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
+        self.position(ctx,frame);
+        CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
+        self.bar(ctx);
+        self.show_start(ctx);
         if self.open {
+            let title="PanelTask • Настройки";
+            let raise=std::mem::take(&mut self.raise);
             ctx.show_viewport_immediate(ViewportId::from_hash_of("preferences"),
-                ViewportBuilder::default().with_title("PanelTask • Настройки")
+                ViewportBuilder::default().with_title(title).with_active(true)
+                .with_always_on_top().with_taskbar(true)
                 .with_inner_size([570.,550.]).with_min_inner_size([440.,390.])
                 .with_position([90.,90.]),|ctx,_|{
+                    if raise {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
                     let before=self.cfg.clone();
                     self.settings(ctx);
                     if self.cfg!=before {
@@ -189,20 +205,17 @@ impl eframe::App for Panel {
                         self.poll=Instant::now()-Duration::from_secs(1);
                         ctx.request_repaint_of(ViewportId::ROOT);
                     }
-                    if ctx.input(|i|i.viewport().close_requested()) { self.open=false; }
+                    if ctx.input(|i|i.viewport().close_requested() || i.key_pressed(Key::Escape)) { self.open=false; }
                 });
+            if raise { win::focus_title(title); }
         }
         if self.dirty.is_some_and(|at|at.elapsed()>=Duration::from_millis(350)) || self.quit && self.dirty.is_some() {
             self.persist();
         }
-        if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
-        self.position(ctx,frame);
-        CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
-        self.bar(ctx);
-        if let Err(e)=self.guard.sync(self.cfg.replace && !self.quit) {
+        if let Err(e)=self.guard.sync(self.cfg.replace && !self.quit,self.tray_until.is_some()) {
             self.cfg.replace=false;
             self.message=e.to_string();
-            self.open=true;
+            self.preferences();
         }
         if self.quit { ctx.send_viewport_cmd(ViewportCommand::Close); }
         ctx.request_repaint_after(Duration::from_millis(250));

@@ -15,7 +15,7 @@ impl Panel {
             ui.spacing_mut().item_spacing=vec2(9.,10.);
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("PanelTask").size(26.).color(Color32::from_rgb(120,223,222)));
-                ui.weak("  /  0.2");
+                ui.weak("  /  0.3");
             });
             ui.horizontal_wrapped(|ui|{
                 for (i,name) in ["Стиль","Док","Значки","Верхняя панель","Windows"].iter().enumerate() {

@@ -15,6 +15,7 @@ impl Panel {
         let width=win::screen()[0];
         let scale=ctx.pixels_per_point();
         let height=self.cfg.bar_height;
+        let (mut start_clicked,mut settings_clicked,mut tray_clicked)=(false,false,false);
         let id=ViewportId::from_hash_of("system-bar");
         ctx.show_viewport_immediate(id,ViewportBuilder::default()
             .with_title(win::BAR_TITLE).with_decorations(false)
@@ -54,8 +55,8 @@ impl Panel {
                                 ui.painter().rect_filled(Rect::from_center_size(rect.center()+vec2(x*4.,y*4.),Vec2::splat(6.5)),1.,accent);
                             }
                         }
-                        if start.on_hover_text("Пуск").clicked() { win::shortcut(0); }
-                        if chip(ui,"Поиск","Поиск Windows",fg) { win::shortcut(b'S'); }
+                        start_clicked=start.on_hover_text("Пуск PanelTask").clicked();
+                        if chip(ui,"Поиск","Поиск приложений",fg) { start_clicked=true; }
                         if w>=800. && c.resources {
                             for label in [&s.cpu,&s.memory] {
                                 if !label.is_empty() && chip(ui,label,"Диспетчер задач",fg) {
@@ -70,7 +71,10 @@ impl Panel {
                             .on_hover_text("Календарь и уведомления").clicked() { win::shortcut(b'N'); }
                     }
                     ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)),|ui|{
-                        if chip(ui,"•••","Настройки PanelTask",accent) { self.open=true; }
+                        settings_clicked=chip(ui,"•••","Настройки PanelTask",accent);
+                        let preview=self.tray_until.is_some();
+                        tray_clicked=chip(ui,if preview {"Скрыть"} else {"Трей"},
+                            "Область уведомлений Windows",if preview {accent} else {fg});
                         if chip(ui,"+","Быстрые параметры",fg) { win::shortcut(b'A'); }
                         if c.battery && !s.power.is_empty() && chip(ui,&s.power,"Питание",fg) {
                             win::settings("ms-settings:powersleep");
@@ -89,8 +93,11 @@ impl Panel {
                         }
                     });
                 });
-                if ctx.input(|i|i.viewport().close_requested()) { self.open=true; }
+                if ctx.input(|i|i.viewport().close_requested()) { settings_clicked=true; }
             });
+        if start_clicked { self.start.toggle(); }
+        if settings_clicked { self.preferences(); }
+        if tray_clicked { self.toggle_tray(); }
         self.appbar.sync(width,(height*scale).round() as i32);
     }
 }

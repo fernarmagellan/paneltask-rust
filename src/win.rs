@@ -17,6 +17,7 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd:isize, pid:*mut u32)->u32;
     fn GetWindow(hwnd:isize, cmd:u32)->isize;
     fn IsWindowVisible(hwnd:isize)->i32;
+    fn GetWindowLongW(hwnd:isize,index:i32)->i32;
     fn IsIconic(hwnd:isize)->i32;
     fn ShowWindowAsync(hwnd:isize, cmd:i32)->i32;
     fn SetForegroundWindow(hwnd:isize)->i32;
@@ -78,13 +79,13 @@ pub fn round(hwnd:isize, radius:f32)->bool {
 }
 
 #[derive(Clone)]
-pub struct Task { pub id:isize, pub title:String, pub path:PathBuf }
+pub struct Task { pub id:isize, pub pid:u32, pub title:String, pub path:PathBuf }
 
 unsafe extern "system" fn collect(hwnd:isize,data:isize)->i32 {
     let mut pid=0;
     GetWindowThreadProcessId(hwnd,&mut pid);
     let mut hidden=0;
-    if pid==std::process::id() || IsWindowVisible(hwnd)==0 || GetWindow(hwnd,4)!=0 {
+    if pid==std::process::id() || IsWindowVisible(hwnd)==0 || GetWindow(hwnd,4)!=0 || GetWindowLongW(hwnd,-20)&0x80!=0 {
         return 1
     }
     DwmGetWindowAttribute(hwnd,14,&mut hidden,4);
@@ -101,7 +102,7 @@ unsafe extern "system" fn collect(hwnd:isize,data:isize)->i32 {
     CloseHandle(process);
     if ok!=0 {
         (*(data as *mut Vec<Task>)).push(Task {
-            id:hwnd,title,path:String::from_utf16_lossy(&path[..len as usize]).into()
+            id:hwnd,pid,title,path:String::from_utf16_lossy(&path[..len as usize]).into()
         });
     }
     1
@@ -110,6 +111,8 @@ unsafe extern "system" fn collect(hwnd:isize,data:isize)->i32 {
 pub fn tasks()->Vec<Task> {
     let mut list:Vec<Task>=vec![];
     unsafe { EnumWindows(collect,&mut list as *mut _ as isize); }
+    let bar=shell();
+    list.retain(|t|t.id!=bar);
     list.sort_by_key(|t| t.id);
     list
 }
@@ -306,6 +309,116 @@ mod tests {
             assert_eq!(GetWindowRgn(hwnd,region),0);
             DeleteObject(region);
             DestroyWindow(hwnd);
+        }
+    }
+}
+
+#[link(name="user32")]
+extern "system" {
+    fn CreatePopupMenu()->isize;
+    fn DestroyMenu(menu:isize)->i32;
+    fn AppendMenuW(menu:isize,flags:u32,id:usize,text:*const u16)->i32;
+    fn TrackPopupMenuEx(menu:isize,flags:u32,x:i32,y:i32,owner:isize,params:usize)->i32;
+    fn GetCursorPos(point:*mut [i32;2])->i32;
+    fn PostMessageW(hwnd:isize,msg:u32,w:usize,l:isize)->i32;
+    fn FindWindowExW(parent:isize,after:isize,class:*const u16,title:*const u16)->isize;
+    fn GetWindowRgn(hwnd:isize,region:isize)->i32;
+}
+#[link(name="gdi32")]
+extern "system" {
+    fn CreateRectRgn(left:i32,top:i32,right:i32,bottom:i32)->isize;
+    fn EqualRgn(first:isize,second:isize)->i32;
+}
+
+pub fn popup(owner:isize,items:&[String])->Option<usize> {
+    unsafe {
+        let menu=CreatePopupMenu();
+        if menu==0 { return None }
+        for (i,item) in items.iter().enumerate() {
+            let label=wide(OsStr::new(&item.replace('&',"&&")));
+            AppendMenuW(menu,if item.is_empty() {0x800} else {0},i+1,label.as_ptr());
+        }
+        let mut at=[0;2];
+        GetCursorPos(&mut at);
+        SetForegroundWindow(owner);
+        // Return the chosen command directly, without sending WM_COMMAND.
+        let choice=TrackPopupMenuEx(menu,0x100|0x80|2,at[0],at[1],owner,0);
+        PostMessageW(owner,0,0,0);
+        DestroyMenu(menu);
+        (choice as usize).checked_sub(1)
+    }
+}
+
+pub fn request_close(task:&Task)->bool {
+    unsafe {
+        let mut pid=0;
+        GetWindowThreadProcessId(task.id,&mut pid);
+        pid==task.pid && pid!=0 && PostMessageW(task.id,0x0010,0,0)!=0
+    }
+}
+
+pub fn launch(path:&std::path::Path)->bool {
+    unsafe { ShellExecuteW(0,0,wide(path.as_os_str()).as_ptr(),0,0,1)>32 }
+}
+
+pub fn focus_title(title:&str) {
+    unsafe {
+        let hwnd=FindWindowW(std::ptr::null(),wide(OsStr::new(title)).as_ptr());
+        let mut pid=0;
+        GetWindowThreadProcessId(hwnd,&mut pid);
+        if hwnd!=0 && pid==std::process::id() {
+            if IsIconic(hwnd)!=0 { ShowWindowAsync(hwnd,9); }
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+// Owned by the guard process. Temporarily expose the real notification area
+// so Explorer continues to handle app-specific clicks, menus and overflow.
+pub struct TrayClip { hwnd:isize, expected:isize }
+impl TrayClip {
+    pub fn install(hwnd:isize)->Option<Self> {
+        unsafe {
+            let child=FindWindowExW(hwnd,0,wide(OsStr::new("TrayNotifyWnd")).as_ptr(),std::ptr::null());
+            let mut bar=Rect::default();
+            let mut tray=Rect::default();
+            if child==0 || GetWindowRect(hwnd,&mut bar)==0 || GetWindowRect(child,&mut tray)==0 {
+                return None
+            }
+            let x=tray.left-bar.left;
+            let w=bar.right-bar.left;
+            let h=bar.bottom-bar.top;
+            if x<=w/2 || x>=w-32 || h<=0 || tray.right<=tray.left { return None }
+            let expected=CreateRectRgn(x,0,w,h);
+            if expected==0 { return None }
+            // Leave another shell customizer's existing region untouched.
+            let previous=CreateRectRgn(0,0,0,0);
+            if previous==0 || GetWindowRgn(hwnd,previous)!=0 {
+                DeleteObject(previous);
+                DeleteObject(expected);
+                return None
+            }
+            DeleteObject(previous);
+            let region=CreateRectRgn(x,0,w,h);
+            if region==0 || SetWindowRgn(hwnd,region,1)==0 {
+                DeleteObject(region);
+                DeleteObject(expected);
+                return None
+            }
+            Some(Self{hwnd,expected})
+        }
+    }
+}
+impl Drop for TrayClip {
+    fn drop(&mut self) {
+        unsafe {
+            let current=CreateRectRgn(0,0,0,0);
+            if shell()==self.hwnd && current!=0 && GetWindowRgn(self.hwnd,current)>0
+                && EqualRgn(current,self.expected)!=0 {
+                SetWindowRgn(self.hwnd,0,1);
+            }
+            DeleteObject(current);
+            DeleteObject(self.expected);
         }
     }
 }
