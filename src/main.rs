@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 mod config;
+mod status;
+mod shell;
+mod bar;
 mod win;
 mod settings;
 
@@ -9,6 +12,16 @@ use raw_window_handle::{HasWindowHandle,RawWindowHandle};
 use std::{collections::HashMap,path::{Path,PathBuf},time::{Duration,Instant}};
 
 fn main()->eframe::Result<()> {
+    let mut args=std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--taskbar-guard")=>{
+            if let Some(pid)=args.next().and_then(|s|s.parse().ok()) { shell::watch(pid); }
+            return Ok(())
+        }
+        Some("--restore")=>{ win::show(win::shell(),true); return Ok(()) }
+        _=>()
+    }
+    if !win::first_instance() { return Ok(()) }
     let viewport=ViewportBuilder::default().with_title("PanelTask")
         .with_decorations(false).with_transparent(true).with_resizable(false)
         .with_always_on_top().with_taskbar(false).with_inner_size([320.,64.]);
@@ -19,8 +32,10 @@ fn main()->eframe::Result<()> {
 struct Panel {
     cfg:Config, open:bool, page:usize, message:String,
     icons:HashMap<PathBuf,Option<TextureHandle>>, tasks:Vec<win::Task>,
-    poll:Instant, active:isize, layout:Option<(Pos2,Vec2,f32,f32)>,
-    blurred:Option<bool>, shell:isize, applied:f32, quit:bool,
+    poll:Instant, active:isize, appbar:win::AppBar,
+    guard:shell::Guard, dirty:Option<Instant>, language:String,
+    status:status::Status, updates:std::sync::mpsc::Receiver<status::Status>,
+    blurred:Option<bool>,  quit:bool,
 }
 
 impl Panel {
@@ -31,7 +46,9 @@ impl Panel {
         };
         Self { cfg,open:!message.is_empty(),page:0,message,icons:HashMap::new(),
             tasks:vec![],poll:Instant::now()-Duration::from_secs(1),active:0,
-            layout:None,blurred:None,shell:0,applied:0.,quit:false }
+            appbar:win::AppBar::default(),guard:shell::Guard::default(),dirty:None,
+            status:status::Status::default(),updates:status::start(),language:String::new(),
+            blurred:None,quit:false }
     }
 
     fn refresh(&mut self) {
@@ -39,39 +56,28 @@ impl Panel {
         self.tasks=if self.cfg.running { win::tasks() } else { vec![] };
         let fg=win::active();
         if self.tasks.iter().any(|t|t.id==fg) { self.active=fg; }
-        let shell=win::shell();
-        if self.applied!=self.cfg.shell_radius || self.shell!=shell {
-            if self.cfg.shell_radius==0. && self.applied==0. ||
-                win::round(shell,self.cfg.shell_radius) {
-                self.applied=self.cfg.shell_radius;
-                self.shell=shell;
-            } else { self.message="Windows отклонила изменение панели задач".into(); }
-        }
+        self.language=win::language();
+        if let Ok(status)=self.updates.try_recv() { self.status=status; }
         if self.icons.len()>256 { self.icons.clear(); }
     }
 
     fn position(&mut self,ctx:&Context,frame:&eframe::Frame) {
         let c=&self.cfg;
-        let [left,top,right,bottom]=win::work_area().map(|v|v as f32/ctx.pixels_per_point());
+        let scale=ctx.pixels_per_point();
+        let [width_px,height_px]=win::screen();
+        let [left,_,right,bottom]=if c.replace { [0,0,width_px,height_px] } else { win::work_area() };
         let count=(c.pins.len()+self.tasks.len()+1) as f32;
-        let width=(count*(c.size+12.+c.gap)+2.*c.padding+if c.clock {60.} else {0.})
-            .min(right-left);
-        let height=c.size+2.*c.padding+12.;
-        let x=match c.align {0=>left+c.offset,2=>right-width-c.offset,_=>(left+right-width)/2.};
-        let pos=pos2(x.clamp(left,(right-width).max(left)),if c.top {top+c.offset} else {bottom-height-c.offset});
-        let size=vec2(width,height);
-        let layout=(pos,size,c.radius,ctx.pixels_per_point());
+        let width=((count*(c.size+12.+c.gap)-c.gap+2.*c.padding)*scale).ceil() as i32;
+        let width=width.clamp(1,(right-left).max(1));
+        let height=((c.size+2.*c.padding+12.)*scale).round() as i32;
+        let offset=(c.offset*scale).round() as i32;
+        let x=match c.align {0=>left+offset,2=>right-width-offset,_=>(left+right-width)/2};
         let handle=frame.window_handle().unwrap();
         let RawWindowHandle::Win32(raw)=handle.as_raw() else { return };
-        if self.layout!=Some(layout) {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-            self.layout=Some(layout);
-            ctx.request_repaint();
-        }
+        win::place(raw.hwnd.get(),x.clamp(left,(right-width).max(left)),bottom-height-offset,width,height);
         let actual=ctx.screen_rect().size();
         let key=Id::new("region");
-        let region=(actual,c.radius,ctx.pixels_per_point());
+        let region=(actual,c.radius,scale);
         if ctx.data(|d|d.get_temp::<(Vec2,f32,f32)>(key))!=Some(region) {
             win::round(raw.hwnd.get(),c.radius);
             ctx.data_mut(|d|d.insert_temp(key,region));
@@ -103,10 +109,9 @@ impl Panel {
         let tex=path.and_then(|p|self.texture(ui.ctx(),p));
         let c=&self.cfg;
         let (rect,r)=ui.allocate_exact_size(Vec2::splat(c.size+12.),Sense::click());
-        let hover=if c.motion {ui.ctx().animate_bool_with_time(r.id,r.hovered(),c.speed)}
-            else if r.hovered() {1.} else {0.};
+        let hover=if c.motion {ui.ctx().animate_bool_with_time(r.id,r.hovered(),c.speed)} else {0.};
         let center=rect.center()-vec2(0.,hover*2.);
-        let size=c.size*(1.+hover*(c.zoom-1.));
+        let size=(c.size*(1.+hover*(c.zoom-1.))).min(c.size+10.);
         let p=ui.painter();
         p.rect_filled(rect,10.,Color32::from_white_alpha((hover*38.) as u8));
         if let Some(t)=tex {
@@ -131,23 +136,14 @@ impl Panel {
         ui.painter().rect_filled(rect,c.radius,Color32::from_rgba_unmultiplied(r,g,b,c.opacity));
         if c.glass {
             let p=ui.painter();
-            let light=Color32::from_white_alpha(c.shine);
-            p.rect_stroke(rect.shrink(0.7),c.radius,Stroke::new(1.3_f32,light),StrokeKind::Inside);
-            let cursor=ui.ctx().pointer_hover_pos().unwrap_or(rect.center());
-            for i in 1..=16 {
-                p.circle_filled(pos2(cursor.x,rect.top()-10.),i as f32*7.,Color32::from_white_alpha(c.shine/22));
-            }
-            let inset=c.radius.min(rect.height()/2.)+4.;
-            p.line_segment([rect.left_top()+vec2(inset,2.),rect.right_top()+vec2(-inset,2.)],Stroke::new(1_f32,light));
+            let edge=Color32::from_rgba_unmultiplied(205,216,235,c.shine.min(90));
+            p.rect_stroke(rect.shrink(0.5),c.radius,Stroke::new(1_f32,edge),StrokeKind::Inside);
         }
         let padding=c.padding;
         ui.spacing_mut().item_spacing.x=c.gap;
         ui.horizontal_centered(|ui|{
             ui.add_space(padding);
             if self.button(ui,None,"Настройки PanelTask",false) { self.open=true; }
-            if self.cfg.clock {
-                ui.label(RichText::new(chrono::Local::now().format("%H:%M").to_string()).color(ink(&self.cfg)).size(16.));
-            }
             ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui,|ui|{
                 ui.horizontal_centered(|ui|{
@@ -180,17 +176,33 @@ fn ink(c:&Config)->Color32 {
 impl eframe::App for Panel {
     fn clear_color(&self,_:&Visuals)->[f32;4] { [0.;4] }
     fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame) {
-        if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
-        self.position(ctx,frame);
-        CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
         if self.open {
             ctx.show_viewport_immediate(ViewportId::from_hash_of("preferences"),
                 ViewportBuilder::default().with_title("PanelTask • Настройки")
-                .with_inner_size([540.,530.]).with_min_inner_size([420.,370.])
+                .with_inner_size([570.,550.]).with_min_inner_size([440.,390.])
                 .with_position([90.,90.]),|ctx,_|{
+                    let before=self.cfg.clone();
                     self.settings(ctx);
+                    if self.cfg!=before {
+                        self.dirty=Some(Instant::now());
+                        self.message="Применено".into();
+                        self.poll=Instant::now()-Duration::from_secs(1);
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
                     if ctx.input(|i|i.viewport().close_requested()) { self.open=false; }
                 });
+        }
+        if self.dirty.is_some_and(|at|at.elapsed()>=Duration::from_millis(350)) || self.quit && self.dirty.is_some() {
+            self.persist();
+        }
+        if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
+        self.position(ctx,frame);
+        CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
+        self.bar(ctx);
+        if let Err(e)=self.guard.sync(self.cfg.replace && !self.quit) {
+            self.cfg.replace=false;
+            self.message=e.to_string();
+            self.open=true;
         }
         if self.quit { ctx.send_viewport_cmd(ViewportCommand::Close); }
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -198,6 +210,6 @@ impl eframe::App for Panel {
 }
 impl Drop for Panel {
     fn drop(&mut self) {
-        if self.applied>0. && self.shell==win::shell() { win::round(self.shell,0.); }
+        if self.dirty.is_some() { self.persist(); }
     }
 }

@@ -1,16 +1,24 @@
 use super::*;
 
 impl Panel {
+    pub fn persist(&mut self) {
+        self.dirty=None;
+        self.message=match self.cfg.save() {
+            Ok(())=>"Настройки сохранены".into(),
+            Err(e)=>format!("Ошибка записи: {e}")
+        };
+    }
+
     pub fn settings(&mut self,ctx:&Context) {
         ctx.set_visuals(Visuals::dark());
         CentralPanel::default().show(ctx,|ui|{
             ui.spacing_mut().item_spacing=vec2(9.,10.);
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("PanelTask").size(26.).color(Color32::from_rgb(120,223,222)));
-                ui.weak("  /  0.1");
+                ui.weak("  /  0.2");
             });
             ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["Стекло","Размеры","Значки","Система"].iter().enumerate() {
+                for (i,name) in ["Стиль","Док","Значки","Верхняя панель","Windows"].iter().enumerate() {
                     ui.selectable_value(&mut self.page,i,*name);
                 }
             });
@@ -25,10 +33,14 @@ impl Panel {
                                 if ui.button(*name).clicked() { c.preset(i); }
                             }
                         });
-                        ui.checkbox(&mut c.glass,"Liquid Glass · блик за курсором и световой контур");
-                        ui.checkbox(&mut c.blur,"Размытие фона Windows");
+                        if ui.checkbox(&mut c.glass,"Liquid Glass · тонкий контур").changed() && c.glass {
+                            if c.opacity==255 { c.opacity=195; }
+                        }
+                        if ui.checkbox(&mut c.blur,"Размытие фона Windows").changed() && c.blur && c.opacity==255 {
+                            c.opacity=165;
+                        }
                         ui.add(Slider::new(&mut c.opacity,20..=255).text("Плотность цвета"));
-                        ui.add(Slider::new(&mut c.shine,0..=255).text("Яркость блика"));
+                        ui.add_enabled(c.glass,Slider::new(&mut c.shine,0..=90).text("Яркость контура"));
                         ui.horizontal(|ui|{
                             ui.color_edit_button_srgb(&mut c.tint); ui.label("Стекло");
                             ui.color_edit_button_srgb(&mut c.accent); ui.label("Активное окно");
@@ -44,8 +56,9 @@ impl Panel {
                                 ui.selectable_value(&mut c.align,i,*name);
                             }
                         });
-                        ui.checkbox(&mut c.top,"У верхнего края");
-                        ui.add(Slider::new(&mut c.radius,0.0..=64.).text("Скругление"));
+                        ui.checkbox(&mut c.running,"Показывать открытые окна");
+                        let max_radius=c.size/2.+c.padding+6.;
+                        ui.add(Slider::new(&mut c.radius,0.0..=max_radius).text("Скругление"));
                         ui.add(Slider::new(&mut c.size,18.0..=64.).text("Размер значков"));
                         ui.add(Slider::new(&mut c.gap,0.0..=24.).text("Интервал"));
                         ui.add(Slider::new(&mut c.padding,4.0..=28.).text("Поля"));
@@ -81,28 +94,39 @@ impl Panel {
                             if removed { break }
                         }
                     }
+                    3=>{
+                        ui.checkbox(&mut c.bar,"Верхняя системная панель");
+                        ui.add_enabled_ui(c.bar,|ui|{
+                            ui.add(Slider::new(&mut c.bar_height,28.0..=52.).text("Высота"));
+                            ui.separator();
+                            ui.horizontal(|ui|{
+                                ui.checkbox(&mut c.clock,"Часы");
+                                ui.checkbox(&mut c.seconds,"Секунды");
+                                ui.checkbox(&mut c.date,"Дата");
+                            });
+                            ui.checkbox(&mut c.network,"Интернет и Wi-Fi");
+                            ui.checkbox(&mut c.bluetooth,"Bluetooth");
+                            ui.checkbox(&mut c.audio,"Громкость");
+                            ui.checkbox(&mut c.battery,"Батарея при наличии");
+                            ui.checkbox(&mut c.language,"Раскладка клавиатуры");
+                            ui.checkbox(&mut c.resources,"CPU и RAM на широком экране");
+                        });
+                    }
                     _=>{
-                        ui.checkbox(&mut c.clock,"Часы");
-                        ui.checkbox(&mut c.running,"Открытые окна");
-                        ui.separator();
-                        ui.heading("Штатная панель Windows 11");
-                        ui.label("Экспериментально. Меняет область окна Explorer на основном мониторе. Ноль снимает скругление.");
-                        ui.add(Slider::new(&mut c.shell_radius,0.0..=24.).text("Радиус"));
-                        if ui.button("Вернуть прямые углы").clicked() {
-                            c.shell_radius=0.;
-                            win::round(win::shell(),0.);
+                        ui.heading("Замена панели задач");
+                        ui.checkbox(&mut c.replace,"Скрывать штатную панель на основном экране");
+                        ui.label("При выходе из PanelTask штатная панель вернётся. Проводник продолжит работать.");
+                        if ui.button("Вернуть панель Windows").clicked() {
+                            c.replace=false;
+                            win::show(win::shell(),true);
                         }
+                        ui.weak("Если у вас запущен YASB, отключите одну из верхних панелей.");
                     }
                 }
             });
             ui.separator();
             ui.horizontal(|ui|{
-                if ui.button("Сохранить").clicked() {
-                    self.message=match c.save() {
-                        Ok(())=>"Настройки сохранены".into(),
-                        Err(e)=>format!("Ошибка: {e}")
-                    };
-                }
+                if ui.button("Сохранить сейчас").clicked() { self.persist(); }
                 if ui.button("Скрыть настройки").clicked() { self.open=false; }
                 if ui.button("Выйти").clicked() { self.quit=true; }
             });

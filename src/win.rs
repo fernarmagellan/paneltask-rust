@@ -153,3 +153,120 @@ pub fn icon(path:&std::path::Path)->Option<eframe::egui::ColorImage> {
         result
     }
 }
+
+#[link(name="user32")]
+extern "system" {
+    fn GetSystemMetrics(index:i32)->i32;
+    fn SetWindowPos(hwnd:isize,after:isize,x:i32,y:i32,w:i32,h:i32,flags:u32)->i32;
+    fn GetKeyboardLayout(thread:u32)->isize;
+    fn keybd_event(key:u8,scan:u8,flags:u32,extra:usize);
+}
+#[link(name="kernel32")]
+extern "system" {
+    fn CreateMutexW(attributes:usize, owner:i32, name:*const u16)->isize;
+    fn GetLastError()->u32;
+    fn GetLocaleInfoW(locale:u32,kind:u32,buffer:*mut u16,size:i32)->i32;
+}
+#[link(name="shell32")]
+extern "system" {
+    fn SHAppBarMessage(message:u32,data:*mut AppBarData)->usize;
+    fn ShellExecuteW(hwnd:isize,op:usize,file:*const u16,args:usize,dir:usize,show:i32)->isize;
+}
+
+pub fn first_instance()->bool {
+    // The process keeps the named handle until exit.
+    let name=wide(OsStr::new(r"Local\PanelTask.Graphite"));
+    unsafe { CreateMutexW(0,0,name.as_ptr())!=0 && GetLastError()!=183 }
+}
+
+pub fn screen()->[i32;2] {
+    unsafe { [GetSystemMetrics(0),GetSystemMetrics(1)] }
+}
+
+pub fn place(hwnd:isize,x:i32,y:i32,w:i32,h:i32) {
+    let mut r=Rect::default();
+    unsafe {
+        if GetWindowRect(hwnd,&mut r)!=0 && (r.left,r.top,r.right-r.left,r.bottom-r.top)!=(x,y,w,h) {
+            SetWindowPos(hwnd,-1,x,y,w,h,0x0010 | 0x0200);
+        }
+    }
+}
+
+pub fn language()->String {
+    unsafe {
+        let thread=GetWindowThreadProcessId(active(),std::ptr::null_mut());
+        let lang=GetKeyboardLayout(thread) as u32 & 0xffff;
+        let mut name=[0;12];
+        let n=GetLocaleInfoW(lang,0x59,name.as_mut_ptr(),12);
+        if n>1 { String::from_utf16_lossy(&name[..n as usize-1]).to_uppercase() }
+        else { "—".into() }
+    }
+}
+
+pub fn settings(uri:&'static str) {
+    unsafe { ShellExecuteW(0,0,wide(OsStr::new(uri)).as_ptr(),0,0,1); }
+}
+
+pub fn shortcut(key:u8) {
+    unsafe {
+        keybd_event(0x5b,0,0,0);
+        if key!=0 { keybd_event(key,0,0,0); keybd_event(key,0,2,0); }
+        keybd_event(0x5b,0,2,0);
+    }
+}
+
+pub fn visible(hwnd:isize)->bool { hwnd!=0 && unsafe { IsWindowVisible(hwnd)!=0 } }
+pub fn show(hwnd:isize,visible:bool) {
+    if hwnd!=0 { unsafe { ShowWindowAsync(hwnd,if visible {8} else {0}); } }
+}
+
+#[repr(C)]
+struct AppBarData {
+    size:u32, hwnd:isize, callback:u32, edge:u32, rect:Rect, param:isize
+}
+pub const BAR_TITLE:&str="PanelTask · System";
+#[derive(Default)]
+pub struct AppBar {
+    hwnd:isize, explorer:isize, dimensions:[i32;2], y:i32, registered:bool
+}
+impl AppBar {
+    fn data(&self)->AppBarData {
+        AppBarData { size:std::mem::size_of::<AppBarData>() as u32, hwnd:self.hwnd,
+            callback:0x8001, edge:1, rect:Rect{left:0,top:0,right:self.dimensions[0],bottom:self.dimensions[1]},param:0 }
+    }
+    pub fn remove(&mut self) {
+        if self.registered { unsafe { SHAppBarMessage(1,&mut self.data()); } }
+        self.registered=false;
+        *self=Self::default();
+    }
+    pub fn sync(&mut self,width:i32,height:i32) {
+        unsafe {
+            let id=FindWindowW(std::ptr::null(),wide(OsStr::new(BAR_TITLE)).as_ptr());
+            let mut pid=0;
+            GetWindowThreadProcessId(id,&mut pid);
+            if id==0 || pid!=std::process::id() { return }
+            let explorer=shell();
+            if self.hwnd!=id || self.explorer!=explorer {
+                self.remove();
+                self.hwnd=id;
+                self.explorer=explorer;
+                self.registered=SHAppBarMessage(0,&mut self.data())!=0;
+            }
+            if self.dimensions!=[width,height] {
+                self.dimensions=[width,height];
+                let mut data=self.data();
+                if self.registered && SHAppBarMessage(2,&mut data)!=0 {
+                    data.rect.bottom=data.rect.top+height;
+                    SHAppBarMessage(3,&mut data);
+                    self.y=data.rect.top;
+                }
+            }
+            place(id,0,self.y,width,height);
+        }
+    }
+}
+impl Drop for AppBar {
+    fn drop(&mut self) {
+        if self.registered { unsafe { SHAppBarMessage(1,&mut self.data()); } }
+    }
+}
