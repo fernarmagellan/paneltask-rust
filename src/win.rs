@@ -270,3 +270,42 @@ impl Drop for AppBar {
         if self.registered { unsafe { SHAppBarMessage(1,&mut self.data()); } }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[link(name="user32")]
+    extern "system" {
+        fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,
+            x:i32,y:i32,w:i32,h:i32,parent:isize,menu:isize,instance:isize,param:usize)->isize;
+        fn GetWindowRgn(hwnd:isize,region:isize)->i32;
+        fn DestroyWindow(hwnd:isize)->i32;
+    }
+    #[link(name="gdi32")]
+    extern "system" { fn PtInRegion(region:isize,x:i32,y:i32)->i32; }
+
+    #[test]
+    fn native_dock_resizes_and_clips_corners() {
+        // Never target Explorer in CI. Use a hidden, borderless Win32 window.
+        unsafe {
+            let class=wide(OsStr::new("STATIC"));
+            let hwnd=CreateWindowExW(0,class.as_ptr(),std::ptr::null(),0x80000000,
+                0,0,90,50,0,0,0,0);
+            assert_ne!(hwnd,0);
+            place(hwnd,32,90,420,64);
+            let mut rect=Rect::default();
+            assert_ne!(GetWindowRect(hwnd,&mut rect),0);
+            assert_eq!((rect.left,rect.top,rect.right,rect.bottom),(32,90,452,154));
+            let region=CreateRoundRectRgn(0,0,1,1,1,1);
+            assert!(round(hwnd,20.));
+            assert!(GetWindowRgn(hwnd,region)>0);
+            assert_eq!(PtInRegion(region,0,0),0);
+            assert_ne!(PtInRegion(region,210,32),0);
+            assert!(round(hwnd,0.));
+            assert_eq!(GetWindowRgn(hwnd,region),0);
+            DeleteObject(region);
+            DestroyWindow(hwnd);
+        }
+    }
+}

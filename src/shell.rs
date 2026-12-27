@@ -24,15 +24,8 @@ pub fn watch(pid:u32) {
         let event=OpenEventW(SYNCHRONIZE,0,name(pid).as_ptr());
         if parent==0 || event==0 { return }
         let handles=[parent,event];
-        let mut hidden=0;
-        while WaitForMultipleObjects(2,handles.as_ptr(),0,180)==258 {
-            let hwnd=win::shell();
-            if win::visible(hwnd) {
-                hidden=hwnd;
-                win::show(hwnd,false);
-            }
-        }
-        if hidden!=0 && hidden==win::shell() { win::show(hidden,true); }
+        manage(|| WaitForMultipleObjects(2,handles.as_ptr(),0,180)==258,
+            win::shell,win::visible,win::show);
         CloseHandle(parent);
         CloseHandle(event);
     }
@@ -70,3 +63,32 @@ impl Guard {
     }
 }
 impl Drop for Guard { fn drop(&mut self) { self.stop(); } }
+
+fn manage(mut running:impl FnMut()->bool,mut shell:impl FnMut()->isize,
+          visible:impl Fn(isize)->bool,mut show:impl FnMut(isize,bool)) {
+    let mut hidden=0;
+    while running() {
+        let hwnd=shell();
+        if visible(hwnd) {
+            hidden=hwnd;
+            show(hwnd,false);
+        }
+    }
+    if hidden!=0 && hidden==shell() { show(hidden,true); }
+}
+
+#[test]
+fn watch_restores_only_the_current_taskbar_after_explorer_restart() {
+    let mut handles=[12,12,34,34].into_iter();
+    let mut ticks=0..3;
+    let mut calls=vec![];
+    manage(||ticks.next().is_some(),||handles.next().unwrap(),|_|true,
+        |hwnd,visible|calls.push((hwnd,visible)));
+    assert_eq!(calls,[(12,false),(12,false),(34,false),(34,true)]);
+}
+
+#[test]
+fn watch_leaves_previously_hidden_taskbar_alone() {
+    let mut ticks=0..2;
+    manage(||ticks.next().is_some(),||12,|_|false,|_,_|panic!("unowned window"));
+}
