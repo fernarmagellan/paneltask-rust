@@ -13,12 +13,14 @@ pub struct Config {
 }
 impl Default for Config {
     fn default()->Self {
+        let windows=PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(||r"C:\Windows".into()));
+        let system=windows.join("System32");
         Self {
             glass:true, blur:true, tint:[18,28,54], accent:[105,228,234],
             opacity:155, shine:90, radius:26., size:32., gap:6., padding:12.,
             offset:10., align:1, top:false, motion:true, zoom:1.22,speed:0.16,
             clock:true, running:true, shell_radius:0.,
-            pins:vec!["explorer.exe".into(),"notepad.exe".into(),"calc.exe".into()],
+            pins:vec![windows.join("explorer.exe"),system.join("notepad.exe"),system.join("calc.exe")],
             icons:BTreeMap::new()
         }
     }

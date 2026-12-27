@@ -132,13 +132,13 @@ impl Panel {
         if c.glass {
             let p=ui.painter();
             let light=Color32::from_white_alpha(c.shine);
-            p.rect_stroke(rect.shrink(0.7),c.radius,Stroke::new(1.3,light),StrokeKind::Inside);
+            p.rect_stroke(rect.shrink(0.7),c.radius,Stroke::new(1.3_f32,light),StrokeKind::Inside);
             let cursor=ui.ctx().pointer_hover_pos().unwrap_or(rect.center());
             for i in 1..=16 {
                 p.circle_filled(pos2(cursor.x,rect.top()-10.),i as f32*7.,Color32::from_white_alpha(c.shine/22));
             }
             let inset=c.radius.min(rect.height()/2.)+4.;
-            p.line_segment([rect.left_top()+vec2(inset,2.),rect.right_top()+vec2(-inset,2.)],Stroke::new(1.,light));
+            p.line_segment([rect.left_top()+vec2(inset,2.),rect.right_top()+vec2(-inset,2.)],Stroke::new(1_f32,light));
         }
         let padding=c.padding;
         ui.spacing_mut().item_spacing.x=c.gap;
