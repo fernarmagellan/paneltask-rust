@@ -1,6 +1,6 @@
 use std::{sync::mpsc::{self,Receiver},time::Duration};
 use windows::{
-    Devices::Radios::{Radio,RadioKind,RadioState},
+    Devices::Radios::{Radio,RadioKind,RadioState,RadioAccessStatus},
     Networking::Connectivity::{NetworkConnectivityLevel,NetworkInformation},
     Win32::{Media::Audio::{Endpoints::IAudioEndpointVolume,IMMDeviceEnumerator,MMDeviceEnumerator,eRender,eMultimedia},
         System::Com::{CoCreateInstance,CLSCTX_ALL}},
@@ -17,7 +17,8 @@ extern "system" {
 
 #[derive(Default)]
 pub struct Status {
-    pub network:String, pub bluetooth:String, pub audio:String,
+    pub network:String, pub profile:String, pub bluetooth:Option<bool>, pub wifi:Option<bool>,
+    pub volume:Option<(f32,bool)>, pub memory_gb:String, pub remaining:String,
     pub power:String, pub memory:String, pub cpu:String,
 }
 
@@ -34,29 +35,69 @@ fn network()->String {
     }
 }
 
-fn bluetooth()->windows::core::Result<&'static str> {
-    let radios=Radio::GetRadiosAsync()?.get()?;
-    for i in 0..radios.Size()? {
-        let radio=radios.GetAt(i)?;
-        if radio.Kind()?==RadioKind::Bluetooth {
-            return Ok(match radio.State()? {
-                RadioState::On=>"BT вкл",
-                RadioState::Off|RadioState::Disabled=>"BT выкл",
-                _=>"BT ?"
-            })
-        }
-    }
-    Ok("BT —")
+pub struct UiApartment(bool);
+impl UiApartment {
+    pub fn new()->Self { Self(unsafe { RoInitialize(0)>=0 }) }
+}
+impl Drop for UiApartment {
+    fn drop(&mut self) { if self.0 { unsafe { RoUninitialize(); } } }
 }
 
-fn volume()->windows::core::Result<String> {
+fn radio(kind:RadioKind)->Option<Radio> {
+    let radios=Radio::GetRadiosAsync().ok()?.get().ok()?;
+    (0..radios.Size().ok()?).filter_map(|i|radios.GetAt(i).ok())
+        .find(|device|device.Kind().ok()==Some(kind))
+}
+
+fn enabled(kind:RadioKind)->Option<bool> {
+    match radio(kind)?.State().ok()? {
+        RadioState::On=>Some(true),
+        RadioState::Off=>Some(false),
+        _=>None
+    }
+}
+
+pub fn set_radio(wifi:bool,on:bool)->Receiver<bool> {
+    let (tx,rx)=mpsc::channel();
+    // Windows requires the permission request to start on the UI thread.
+    let access=Radio::RequestAccessAsync();
+    std::thread::spawn(move || {
+        if unsafe { RoInitialize(1) }<0 { let _=tx.send(false); return }
+        let result=(||{
+            let kind=if wifi {RadioKind::WiFi} else {RadioKind::Bluetooth};
+            if access.ok()?.get().ok()?!=RadioAccessStatus::Allowed { return None }
+            let state=if on {RadioState::On} else {RadioState::Off};
+            let outcome=radio(kind)?.SetStateAsync(state).ok()?.get().ok()?;
+            Some(outcome==RadioAccessStatus::Allowed)
+        })();
+        let _=tx.send(result==Some(true));
+        unsafe { RoUninitialize(); }
+    });
+    rx
+}
+
+fn endpoint()->windows::core::Result<IAudioEndpointVolume> {
     unsafe {
         let devices:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL)?;
         let device=devices.GetDefaultAudioEndpoint(eRender,eMultimedia)?;
-        let endpoint:IAudioEndpointVolume=device.Activate(CLSCTX_ALL,None)?;
-        if endpoint.GetMute()?.as_bool() { return Ok("Без звука".into()) }
-        Ok(format!("Звук {:.0}%",endpoint.GetMasterVolumeLevelScalar()?*100.))
+        device.Activate(CLSCTX_ALL,None)
     }
+}
+
+pub fn volume()->Option<(f32,bool)> {
+    unsafe {
+        let device=endpoint().ok()?;
+        Some((device.GetMasterVolumeLevelScalar().ok()?*100.,device.GetMute().ok()?.as_bool()))
+    }
+}
+
+pub fn set_audio(level:Option<f32>,mute:Option<bool>)->windows::core::Result<()> {
+    let device=endpoint()?;
+    unsafe {
+        if let Some(n)=level { device.SetMasterVolumeLevelScalar(n.clamp(0.,100.)/100.,std::ptr::null())?; }
+        if let Some(m)=mute { device.SetMute(m,std::ptr::null())?; }
+    }
+    Ok(())
 }
 
 fn cpu_percent(previous:(u64,u64),current:(u64,u64))->Option<u64> {
@@ -73,19 +114,28 @@ pub fn start()->Receiver<Status> {
         let mut prev=(0,0);
         loop {
             let mut s=Status {
-                network:network(), bluetooth:bluetooth().unwrap_or("BT ?").into(),
-                audio:volume().unwrap_or_else(|_|"Звук —".into()), ..Status::default()
+                network:network(), bluetooth:enabled(RadioKind::Bluetooth),wifi:enabled(RadioKind::WiFi),
+                profile:NetworkInformation::GetInternetConnectionProfile().and_then(|p|p.ProfileName())
+                    .map(|name|name.to_string()).unwrap_or_default(),
+                volume:volume(), ..Status::default()
             };
             let mut power=[0u32;3];
             if GetSystemPowerStatus(power.as_mut_ptr().cast())!=0 {
                 let [ac,flags,percent,_]=power[0].to_le_bytes();
                 if flags&128==0 && percent<=100 {
+                    if power[1]!=u32::MAX && ac==0 {
+                        s.remaining=format!("Осталось около {} ч {} мин",power[1]/3600,power[1]%3600/60);
+                    }
                     s.power=format!("{} {}%",if ac==1 {"AC"} else {"АКБ"},percent);
                 }
             }
             let mut mem=[0u64;8];
             mem[0]=64;
-            if GlobalMemoryStatusEx(mem.as_mut_ptr())!=0 { s.memory=format!("RAM {}%",mem[0]>>32); }
+            if GlobalMemoryStatusEx(mem.as_mut_ptr())!=0 {
+                s.memory=format!("RAM {}%",mem[0]>>32);
+                let gb=1073741824.0;
+                s.memory_gb=format!("{:.1} из {:.1} ГБ",(mem[1]-mem[2]) as f64/gb,mem[1] as f64/gb);
+            }
             let (mut idle,mut kernel,mut user)=(0,0,0);
             if GetSystemTimes(&mut idle,&mut kernel,&mut user)!=0 {
                 let now=(idle,kernel+user);

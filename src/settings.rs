@@ -15,7 +15,7 @@ impl Panel {
             ui.spacing_mut().item_spacing=vec2(9.,10.);
             ui.horizontal(|ui|{
                 ui.heading(RichText::new("PanelTask").size(26.).color(Color32::from_rgb(120,223,222)));
-                ui.weak("  /  0.3");
+                ui.weak("  /  0.4");
             });
             ui.horizontal_wrapped(|ui|{
                 for (i,name) in ["Стиль","Док","Значки","Верхняя панель","Windows"].iter().enumerate() {
@@ -97,7 +97,10 @@ impl Panel {
                     3=>{
                         ui.checkbox(&mut c.bar,"Верхняя системная панель");
                         ui.add_enabled_ui(c.bar,|ui|{
-                            ui.add(Slider::new(&mut c.bar_height,28.0..=52.).text("Высота"));
+                            ui.add(Slider::new(&mut c.bar_height,32.0..=54.).text("Высота"));
+                            ui.add(Slider::new(&mut c.bar_top,0.0..=40.).text("Отступ сверху"));
+                            ui.add(Slider::new(&mut c.bar_inset,0.0..=72.).text("Отступ по бокам"));
+                            ui.add(Slider::new(&mut c.bar_radius,0.0..=c.bar_height/2.).text("Скругление"));
                             ui.separator();
                             ui.horizontal(|ui|{
                                 ui.checkbox(&mut c.clock,"Часы");

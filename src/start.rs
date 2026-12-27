@@ -64,7 +64,7 @@ impl Panel {
             }
         }
         let [l,t,r,b]=win::work_area().map(|n|n as f32/ctx.pixels_per_point());
-        let top=t.max(if self.cfg.bar { self.cfg.bar_height } else {0.})+8.;
+        let top=t.max(if self.cfg.bar { self.cfg.bar_height+self.cfg.bar_top } else {0.})+8.;
         let size=vec2((r-l-24.).clamp(280.,480.),(b-top-20.).clamp(240.,540.));
         let opening=self.start.focus;
         let mut selected=None;

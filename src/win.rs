@@ -230,7 +230,7 @@ struct AppBarData {
 pub const BAR_TITLE:&str="PanelTask · System";
 #[derive(Default)]
 pub struct AppBar {
-    hwnd:isize, explorer:isize, dimensions:[i32;2], y:i32, registered:bool
+    hwnd:isize, explorer:isize, dimensions:[i32;2], clip:Option<(i32,i32,f32,f32)>, y:i32, registered:bool
 }
 impl AppBar {
     fn data(&self)->AppBarData {
@@ -242,7 +242,9 @@ impl AppBar {
         self.registered=false;
         *self=Self::default();
     }
-    pub fn sync(&mut self,width:i32,height:i32) {
+    pub fn bottom(&self)->i32 { self.y+self.dimensions[1] }
+    pub fn sync(&mut self,width:i32,bar_height:i32,inset:i32,top:i32,radius:f32,scale:f32) {
+        let height=bar_height+top;
         unsafe {
             let id=FindWindowW(std::ptr::null(),wide(OsStr::new(BAR_TITLE)).as_ptr());
             let mut pid=0;
@@ -264,7 +266,10 @@ impl AppBar {
                     self.y=data.rect.top;
                 }
             }
-            place(id,0,self.y,width,height);
+            let w=width-2*inset;
+            place(id,inset,self.y+top,w,bar_height);
+            let clip=(w,bar_height,radius,scale);
+            if self.clip!=Some(clip) && round(id,radius) { self.clip=Some(clip); }
         }
     }
 }
@@ -466,5 +471,48 @@ mod close_tests {
             assert_ne!(PeekMessageW(msg.as_mut_ptr(),hwnd,16,16,1),0);
             DestroyWindow(hwnd);
         }
+    }
+}
+
+#[link(name="user32")]
+extern "system" {
+    fn GetKeyboardLayoutList(count:i32,list:*mut isize)->i32;
+}
+
+#[link(name="kernel32")]
+extern "system" { fn SetThreadExecutionState(state:u32)->u32; }
+
+pub fn keep_awake(on:bool)->bool {
+    unsafe { SetThreadExecutionState(if on {0x80000003} else {0x80000000})!=0 }
+}
+
+pub fn foreground_app()->Option<(isize,u32)> {
+    let hwnd=active();
+    let mut pid=0;
+    unsafe { GetWindowThreadProcessId(hwnd,&mut pid); }
+    (pid!=0 && pid!=std::process::id()).then_some((hwnd,pid))
+}
+
+pub fn layouts()->Vec<(isize,String)> {
+    let mut list=[0isize;64];
+    unsafe {
+        let count=GetKeyboardLayoutList(64,list.as_mut_ptr()).clamp(0,64);
+        list[..count as usize].iter().map(|&h|{
+            let mut text=[0;128];
+            let n=GetLocaleInfoW(h as u32 & 0xffff,2,text.as_mut_ptr(),128);
+            let name=if n>1 { String::from_utf16_lossy(&text[..n as usize-1]) }
+                else { format!("{:04X}",h & 0xffff) };
+            (h,name)
+        }).collect()
+    }
+}
+
+pub fn choose_layout((hwnd,original):(isize,u32),layout:isize)->bool {
+    let mut pid=0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd,&mut pid);
+        if pid==0 || pid!=original { return false }
+        SetForegroundWindow(hwnd);
+        PostMessageW(hwnd,0x0050,0,layout)!=0
     }
 }

@@ -3,6 +3,8 @@ mod config;
 mod status;
 mod shell;
 mod bar;
+mod quick;
+mod glyph;
 mod start;
 mod actions;
 mod win;
@@ -27,6 +29,7 @@ fn main()->eframe::Result<()> {
         shell::SettingsSignal::new().request();
         return Ok(())
     }
+    let _apartment=status::UiApartment::new();
     let viewport=ViewportBuilder::default().with_title("PanelTask")
         .with_decorations(false).with_transparent(true).with_resizable(false)
         .with_always_on_top().with_taskbar(false).with_inner_size([320.,64.]);
@@ -35,7 +38,7 @@ fn main()->eframe::Result<()> {
 }
 
 struct Panel {
-    settings_signal:shell::SettingsSignal,
+    settings_signal:shell::SettingsSignal, quick:quick::Quick,
     hwnd:isize, raise:bool, start:start::Start, tray_until:Option<Instant>,
     cfg:Config, open:bool, page:usize, message:String,
     icons:HashMap<PathBuf,Option<TextureHandle>>, tasks:Vec<win::Task>,
@@ -51,7 +54,7 @@ impl Panel {
             Ok(c)=>(c,String::new()),
             Err(e)=>(Config::default(),format!("Ошибка чтения настроек: {e}"))
         };
-        Self { settings_signal:shell::SettingsSignal::new(),hwnd:0,raise:false,start:start::Start::default(),tray_until:None,
+        Self { quick:quick::Quick::default(),settings_signal:shell::SettingsSignal::new(),hwnd:0,raise:false,start:start::Start::default(),tray_until:None,
             cfg,open:!message.is_empty(),page:0,message,icons:HashMap::new(),
             tasks:vec![],poll:Instant::now()-Duration::from_secs(1),active:0,
             appbar:win::AppBar::default(),guard:shell::Guard::default(),dirty:None,
@@ -65,7 +68,10 @@ impl Panel {
         let fg=win::active();
         if self.tasks.iter().any(|t|t.id==fg) { self.active=fg; }
         self.language=win::language();
-        if let Ok(status)=self.updates.try_recv() { self.status=status; }
+        if let Ok(status)=self.updates.try_recv() {
+            self.quick.record(&status);
+            self.status=status;
+        }
         if self.icons.len()>256 { self.icons.clear(); }
     }
 
@@ -186,10 +192,12 @@ impl eframe::App for Panel {
             self.tray_until=None;
         }
         if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
+        self.quick.track_target();
         self.position(ctx,frame);
         CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
         self.bar(ctx);
         self.show_start(ctx);
+        self.quick_menu(ctx);
         if self.open {
             let title="PanelTask • Настройки";
             let raise=std::mem::take(&mut self.raise);

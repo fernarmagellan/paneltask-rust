@@ -24,6 +24,7 @@ impl Panel {
     }
 
     pub fn preferences(&mut self) {
+        self.quick.close();
         self.start.visible=false;
         self.open=true;
         self.raise=true;
