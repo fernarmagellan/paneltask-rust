@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="398" viewBox="0 0 1200 398" role="img" aria-label="PanelTask 0.3, Graphite · системная строка сверху и док снизу">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="398" viewBox="0 0 1200 398" role="img" aria-label="PanelTask 0.4, Graphite · системная строка сверху и док снизу">
 <defs>
  <linearGradient id="bg" x2=".9" y2="1"><stop stop-color="#202337"/><stop offset=".65" stop-color="#373247"/><stop offset="1" stop-color="#694640"/></linearGradient>
  <linearGradient id="wave" x1="0" x2="1" y1="0" y2=".8"><stop stop-color="#c694a1"/><stop offset=".52" stop-color="#57495f"/><stop offset="1" stop-color="#252638"/></linearGradient>
@@ -6,19 +6,56 @@
  <linearGradient id="navy" x2=".1" y2="1"><stop stop-color="#41465e"/><stop offset="1" stop-color="#171823"/></linearGradient>
 </defs>
 <rect width="1200" height="398" fill="url(#bg)"/>
-<circle cx="893" cy="188" r="91" fill="url(#peach)"/>
+<circle cx="875" cy="188" r="91" fill="url(#peach)"/>
 <path d="M0 321 Q126 233 311 307 T726 249 T1027 213 T1250 148V400H0Z" fill="url(#wave)"/>
 <path d="M0 348 Q164 307 390 346 T840 269 T1210 188V400H0Z" fill="url(#navy)"/>
 <path d="M0 368 Q215 296 452 374 T900 314 T1210 256V400H0Z" fill="#21202f"/>
 <g font-family="Segoe UI,Arial,sans-serif" fill="#f8f6f4">
-<rect width="1200" height="41" fill="#16141e"/>
-<g fill="#f4a071"><rect x="19" y="12" width="7" height="7"/><rect x="28" y="12" width="7" height="7"/><rect x="19" y="21" width="7" height="7"/><rect x="28" y="21" width="7" height="7"/></g>
-<g font-size="14">
-<text x="54" y="25">Поиск　 CPU 14%　 RAM 38%</text>
-<text x="600" y="25" text-anchor="middle" font-weight="600">27.12.2026　17:44</text>
-<text x="1180" y="25" text-anchor="end">RU　 Wi-Fi　 BT вкл　 Звук 42%　 Трей　 +　 •••</text>
+<rect x="14" y="9" width="1172" height="40" rx="13" fill="#16141e"/>
+<g fill="#23212b">
+ <rect x="21" y="14" width="32" height="30" rx="9"/>
+ <rect x="58" y="14" width="81" height="30" rx="9"/>
+ <rect x="144" y="14" width="95" height="30" rx="9"/>
+ <rect x="244" y="14" width="99" height="30" rx="9"/>
+ <rect x="519" y="14" width="162" height="30" rx="9"/>
+ <rect x="812" y="14" width="58" height="30" rx="9"/>
+ <rect x="875" y="14" width="84" height="30" rx="9"/>
+ <rect x="964" y="14" width="32" height="30" rx="9"/>
+ <rect x="1001" y="14" width="67" height="30" rx="9" transform="translate(0)" />
+ <rect x="1073" y="14" width="32" height="30" rx="9"/>
+ <rect x="1110" y="14" width="32" height="30" rx="9"/>
+ <rect x="1147" y="14" width="32" height="30" rx="9"/>
 </g>
-<text x="74" y="136" font-weight="700" font-size="16" letter-spacing="4" fill="#ffb28a">GRAPHITE　 /　 0.3</text>
+<rect x="1001" y="14" width="67" height="30" rx="9" fill="#45332f" stroke="#9c674c"/>
+<g transform="translate(30 22)" fill="#f4a071">
+<rect width="6" height="6" rx="1.5"/><rect x="8" width="6" height="6" rx="1.5"/><rect y="8" width="6" height="6" rx="1.5"/><rect x="8" y="8" width="6" height="6" rx="1.5"/></g>
+<g fill="none" stroke="#e3e1e9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+ <circle cx="73" cy="27" r="5"/><path d="M77 31l4 4"/>
+ <rect x="156" y="24" width="10" height="10" rx="2"/><path d="M159 22v2m4-2v2m-4 10v2m4-2v2m-9-9h2m-2 4h2m10-4h2m-2 4h2"/>
+ <rect x="254" y="24" width="14" height="9" rx="2"/><path d="M257 27v3m4-3v3m4-3v3m-8 3v2m4-2v2m4-2v2"/>
+ <circle cx="536" cy="29" r="6.5" stroke="#f4a071"/><path d="M536 25v4l3 2" stroke="#f4a071"/>
+ <circle cx="829" cy="29" r="6.5"/><ellipse cx="829" cy="29" rx="2.5" ry="6.5"/><path d="M823 29h12"/>
+ <path d="M885 27q7-7 14 0m-11 3q4-4 8 0m-5 3h2"/>
+ <path d="M975 25l9 8-4 3V22l4 3-9 8"/>
+ <path d="M1010 27h3l4-4v12l-4-4h-3zm10-1q3 3 0 6m3-8q4 5 0 10" stroke="#f4a071"/>
+ <path d="M1084 31l5-5 5 5M1119 26h4m4 0h6m-14 6h6m4 0h4"/><circle cx="1125" cy="26" r="2"/><circle cx="1127" cy="32" r="2"/>
+ <g stroke="#f4a071"><circle cx="1163" cy="29" r="5.5"/><circle cx="1163" cy="29" r="2"/><path d="M1163 21v2m0 12v2m-8-8h2m12 0h2m-14-6 2 2m8 8 2 2m-12 0 2-2m8-8 2-2"/></g>
+</g>
+<g font-size="13"><text x="89" y="33.5">Поиск</text><text x="175" y="33.5">CPU 14%</text><text x="275" y="33.5">RAM 38%</text>
+<text x="550" y="33.5">27.12.2026　17:59</text><text x="843" y="33.5">RU</text><text x="906" y="33.5">Wi-Fi</text><text x="1032" y="33.5">42%</text></g>
+<g transform="translate(854 56)">
+<rect width="332" height="172" rx="14" fill="#16141e" stroke="#393646"/>
+<path d="M16 23h4l4-4v12l-4-4h-4zm11-1q3 3 0 6m3-8q4 5 0 10" fill="none" stroke="#f4a071" stroke-width="1.6"/>
+<text x="44" y="31" font-weight="600" font-size="17">Громкость</text>
+<text x="300" y="32" font-size="19">×</text><path d="M15 46h302" stroke="#34303d"/>
+<text x="16" y="70" font-size="13" fill="#d6d3dd">Устройство вывода по умолчанию</text>
+<rect x="16" y="91" width="236" height="5" rx="2.5" fill="#3e3b4a"/>
+<rect x="16" y="91" width="99" height="5" rx="2.5" fill="#f4a071"/><circle cx="115" cy="93.5" r="7" fill="#f4a071"/>
+<text x="276" y="98" font-size="14">42%</text>
+<rect x="16" y="120" width="300" height="34" rx="8" fill="#302d3a"/>
+<text x="166" y="142" font-size="14" text-anchor="middle">Выключить звук</text>
+</g>
+<text x="74" y="136" font-weight="700" font-size="16" letter-spacing="4" fill="#ffb28a">GRAPHITE　 /　 0.4</text>
 <text x="68" y="217" font-size="86" font-weight="700" letter-spacing="-4">PanelTask</text>
 <text x="75" y="256" font-size="20" fill="#dedbe6">Windows 11　 /　 Rust</text>
 <rect x="390" y="319" width="420" height="66" rx="14" fill="#16141e"/>

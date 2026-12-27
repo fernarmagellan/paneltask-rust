@@ -117,11 +117,10 @@ impl Panel {
         (left,middle,right)
     }
 
-    fn paint_bar(&self,ui:&mut Ui)->Option<(Icon,f32)> {
+    fn positions(&self,ui:&Ui)->Vec<(Chip,Rect)> {
         let area=ui.max_rect();
         let (left,middle,right)=self.chips(ui);
         let h=(area.height()-10.).clamp(22.,34.);
-        let mut chosen=None;
         let mut positions=vec![];
         for (side,dir,mut x) in [(left,1.,area.left()+7.),(right,-1.,area.right()-7.)] {
             for chip in side {
@@ -134,9 +133,14 @@ impl Panel {
             let width=chip.width(ui);
             positions.push((chip,area.center().x,width));
         }
-        for (chip,x,width) in positions {
-            let rect=Rect::from_center_size(pos2(x,area.center().y),vec2(width,h));
-            if chip.paint(ui,rect,&self.cfg,self.quick.menu) { chosen=Some((chip.menu,x)); }
+        positions.into_iter().map(|(chip,x,width)|
+            (chip,Rect::from_center_size(pos2(x,area.center().y),vec2(width,h)))).collect()
+    }
+
+    fn paint_bar(&self,ui:&mut Ui)->Option<(Icon,f32)> {
+        let mut chosen=None;
+        for (chip,rect) in self.positions(ui) {
+            if chip.paint(ui,rect,&self.cfg,self.quick.menu) { chosen=Some((chip.menu,rect.center().x)); }
         }
         chosen
     }
@@ -162,15 +166,17 @@ impl Panel {
                 });
             });
         self.appbar.sync(screen,g.height,g.margin,g.top,self.cfg.bar_radius,scale);
-        if let Some((item,x))=pressed {
+        if let Some((item,x))=pressed { self.press_chip(item,x+g.margin as f32/scale); }
+    }
+
+    fn press_chip(&mut self,item:Icon,x:f32) {
             if !matches!(item,Icon::Start|Icon::Search) { self.start.visible=false; }
             match item {
                 Icon::Start|Icon::Search=>{ self.quick.close(); self.start.toggle(); }
                 Icon::Settings=>self.preferences(),
                 Icon::Tray=>{ self.quick.close(); self.toggle_tray(); }
-                _=>self.quick.toggle(item,x+g.margin as f32/scale),
+                _=>self.quick.toggle(item,x),
             }
-        }
     }
 }
 
@@ -182,5 +188,61 @@ fn floating_bounds_scale_with_dpi() {
         assert_eq!(g.width+2*g.margin,1920);
         assert_eq!(g.top,(9.*scale).round() as i32);
         assert_eq!(g.height,(40.*scale).round() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_panel()->Panel {
+        let mut panel=Panel::new();
+        panel.cfg=Config::default();
+        panel.open=false;
+        panel.status.network="Без интернета".into();
+        panel.status.volume=Some((100.,false));
+        panel.status.memory="RAM 100%".into();
+        panel.status.cpu="CPU 100%".into();
+        panel.language="RU".into();
+        panel.status.power="АКБ 100%".into();
+        panel.cfg.seconds=true;
+        panel
+    }
+
+    #[test]
+    fn narrow_bars_keep_controls_separate() {
+        let panel=sample_panel();
+        let ctx=Context::default();
+        for w in [320.,480.,640.,800.,1024.,1366.,1920.] {
+            let screen=Rect::from_min_size(Pos2::ZERO,vec2(w,34.));
+            let _=ctx.run(RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|{
+                    let chips=panel.positions(ui);
+                    for item in [Icon::Settings,Icon::Quick,Icon::Start,Icon::Clock] {
+                        assert!(chips.iter().any(|(c,_)|c.menu==item));
+                    }
+                    for (i,(_,a)) in chips.iter().enumerate() {
+                        assert!(screen.contains_rect(*a));
+                        assert!(chips[..i].iter().all(|(_,b)|!a.intersects(*b)));
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn widgets_open_popovers_and_only_gear_opens_settings() {
+        let mut p=sample_panel();
+        for icon in [Icon::Audio,Icon::Network,Icon::Bluetooth,Icon::Language,
+            Icon::Power,Icon::Cpu,Icon::Ram,Icon::Clock,Icon::Quick] {
+            p.press_chip(icon,275.);
+            assert_eq!(p.quick.menu,Some(icon));
+            assert!(!p.open);
+            p.press_chip(icon,275.);
+            assert_eq!(p.quick.menu,None);
+        }
+        p.press_chip(Icon::Audio,250.);
+        p.press_chip(Icon::Settings,300.);
+        assert!(p.open && p.raise && p.quick.menu.is_none());
     }
 }

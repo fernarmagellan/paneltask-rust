@@ -242,6 +242,7 @@ impl AppBar {
         self.registered=false;
         *self=Self::default();
     }
+    pub fn focused(&self)->bool { self.hwnd!=0 && active()==self.hwnd }
     pub fn bottom(&self)->i32 { self.y+self.dimensions[1] }
     pub fn sync(&mut self,width:i32,bar_height:i32,inset:i32,top:i32,radius:f32,scale:f32) {
         let height=bar_height+top;
@@ -369,11 +370,16 @@ pub fn launch(path:&std::path::Path)->bool {
 }
 
 pub fn focus_title(title:&str) {
+    focus_popup(title,None);
+}
+
+pub fn focus_popup(title:&str,radius:Option<f32>) {
     unsafe {
         let hwnd=FindWindowW(std::ptr::null(),wide(OsStr::new(title)).as_ptr());
         let mut pid=0;
         GetWindowThreadProcessId(hwnd,&mut pid);
         if hwnd!=0 && pid==std::process::id() {
+            if let Some(radius)=radius { round(hwnd,radius); }
             if IsIconic(hwnd)!=0 { ShowWindowAsync(hwnd,9); }
             SetForegroundWindow(hwnd);
         }

@@ -216,6 +216,7 @@ impl Panel {
         let Some(item)=self.quick.menu else { return };
         if self.start.visible { self.quick.close(); return }
         let opening=std::mem::take(&mut self.quick.opening);
+        let title=format!("{TITLE} · {}",item as u8);
         let scale=ctx.pixels_per_point();
         let [sw,sh]=win::screen().map(|n|n as f32/scale);
         let x=(self.quick.anchor-WIDTH/2.).clamp(6.,(sw-WIDTH-6.).max(6.));
@@ -229,13 +230,13 @@ impl Panel {
         let [a1,a2,a3]=self.cfg.accent;
         let accent=Color32::from_rgb(a1,a2,a3);
         ctx.show_viewport_immediate(ViewportId::from_hash_of(("quick",item as u8)),
-            ViewportBuilder::default().with_title(TITLE).with_decorations(false)
+            ViewportBuilder::default().with_title(&title).with_decorations(false)
                 .with_resizable(false).with_always_on_top().with_taskbar(false).with_active(true)
                 .with_inner_size([WIDTH,h]).with_position([x,y]),|ctx,_|{
                 if opening { ctx.send_viewport_cmd(ViewportCommand::Focus); }
                 let focused=ctx.input(|i|i.focused);
                 if ctx.input(|i|i.key_pressed(Key::Escape)||i.viewport().close_requested()) ||
-                   (self.quick.focused && !focused && self.quick.radio.is_none()) {
+                   (self.quick.focused && !focused && !self.appbar.focused() && self.quick.radio.is_none()) {
                     self.quick.close();
                     return
                 }
@@ -260,7 +261,7 @@ impl Panel {
                     });
                 });
             });
-        if opening { win::focus_title(TITLE); }
+        if opening { win::focus_popup(&title,Some(14.)); }
     }
 }
 
