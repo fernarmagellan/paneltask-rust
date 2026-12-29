@@ -63,8 +63,20 @@ jobs:
           $env:APPDATA = Join-Path $env:RUNNER_TEMP ('paneltask-' + [Guid]::NewGuid().ToString('N'))
           $cfg = New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'PanelTask')
           $configPath = Join-Path $cfg.FullName 'settings.json'
-          [IO.File]::WriteAllText($configPath, '{"replace":false,"bar":true,"running":false,"glass":true,"blur":true}', [Text.UTF8Encoding]::new($false))
-          if ((Get-Content -Raw $configPath | ConvertFrom-Json).replace -ne $false) { throw 'Unsafe configuration' }
+          $configText = '{"replace":false,"bar":true,"running":false,"glass":true,"blur":true,"opacity":195,"shine":70}'
+          $encoding = [Text.UTF8Encoding]::new($false)
+          [IO.File]::WriteAllText($configPath, $configText, $encoding)
+          function Assert-SandboxConfig {
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath)) -ne [Convert]::ToBase64String($encoding.GetBytes($configText))) {
+              throw 'Unexpected bytes in the PanelTask profile or a BOM'
+            }
+            $c=Get-Content -Raw $configPath | ConvertFrom-Json
+            if ($c.replace -ne $false -or $c.bar -ne $true -or $c.glass -ne $true -or $c.blur -ne $true -or $c.opacity -ne 195 -or $c.shine -ne 70) {
+              throw 'Unexpected Liquid Glass test settings'
+            }
+          }
+          Assert-SandboxConfig
+          Write-Host 'Verified throwaway BOM-free profile: replace=false, bar=true, glass=true, blur=true, opacity=195, shine=70'
           $exe = @(Get-ChildItem sandbox-exe -Recurse -File -Filter paneltask.exe)
           if ($exe.Count -ne 1) { throw 'Expected one EXE' }
           $titles = @('PanelTask','PanelTask · System')
@@ -142,8 +154,61 @@ jobs:
           } catch { Write-Host 'Stock OpenGL loader information unavailable' }
           $stdout = Join-Path $env:APPDATA 'paneltask.stdout.log'
           $stderr = Join-Path $env:APPDATA 'paneltask.stderr.log'
-          $p=Start-Process -FilePath $exe[0].FullName -WorkingDirectory $exe[0].DirectoryName -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          $backdropScript = @'
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          $f=[Windows.Forms.Form]::new()
+          $f.Text='PanelTask Sandbox Generated Backdrop'
+          $f.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+          $f.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
+          $f.ShowInTaskbar=$false
+          $f.TopMost=$false
+          $f.Bounds=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $f.Add_Paint({
+            param($sender,$e)
+            $r=$sender.ClientRectangle
+            if ($r.Width -lt 2 -or $r.Height -lt 2) { return }
+            $g=$e.Graphics
+            $g.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $gradient=[Drawing.Drawing2D.LinearGradientBrush]::new($r,[Drawing.Color]::FromArgb(18,86,158),[Drawing.Color]::FromArgb(165,45,110),20.0)
+            try { $g.FillRectangle($gradient,$r) } finally { $gradient.Dispose() }
+            $colors=@([Drawing.Color]::FromArgb(185,0,179,164),[Drawing.Color]::FromArgb(185,111,76,218),[Drawing.Color]::FromArgb(185,240,134,61),[Drawing.Color]::FromArgb(150,18,30,80))
+            for($i=0;$i -lt 9;$i++){
+              $pen=[Drawing.Pen]::new($colors[$i % $colors.Length],[single]($r.Width/20))
+              try {
+                $x=[int]($r.Width*($i-2)/7)
+                $g.DrawLine($pen,$x,0,($x+[int]($r.Width/2)),$r.Height)
+              } finally { $pen.Dispose() }
+            }
+          })
+          $f.Add_Shown({
+            $f.Refresh()
+            [IO.File]::WriteAllText($env:PANELTASK_BACKDROP_READY,'painted')
+          })
+          [Windows.Forms.Application]::Run($f)
+          '@
+          $backdrop=$null
+          $p=$null
           try {
+            try {
+              $env:PANELTASK_BACKDROP_READY = Join-Path $env:APPDATA 'backdrop-ready.txt'
+              $script64=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($backdropScript))
+              $backdrop=Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoLogo','-NoProfile','-STA','-WindowStyle','Hidden','-EncodedCommand',$script64) -PassThru
+              $deadline=[DateTime]::UtcNow.AddSeconds(3)
+              while (-not (Test-Path -LiteralPath $env:PANELTASK_BACKDROP_READY) -and -not $backdrop.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+              }
+              if (Test-Path -LiteralPath $env:PANELTASK_BACKDROP_READY) { Write-Host 'Generated geometric backdrop painted in a sandbox-only window' }
+              else {
+                Write-Host 'Optional backdrop not ready; continuing with runner background'
+                if (-not $backdrop.HasExited) { Stop-Process -Id $backdrop.Id -Force -ErrorAction SilentlyContinue }
+              }
+            } catch {
+              Write-Host 'Optional sandbox backdrop unavailable; continuing capture'
+              if ($backdrop -and -not $backdrop.HasExited) { Stop-Process -Id $backdrop.Id -Force -ErrorAction SilentlyContinue }
+            }
+            $p=Start-Process -FilePath $exe[0].FullName -WorkingDirectory $exe[0].DirectoryName -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             $until=[DateTime]::UtcNow.AddSeconds(20)
             do {
               if ($p.HasExited) { throw "PanelTask exited early: $($p.ExitCode)" }
@@ -153,6 +218,12 @@ jobs:
             } while ([DateTime]::UtcNow -lt $until)
             if (-not ($wins.ContainsKey($titles[0]) -and $wins.ContainsKey($titles[1]))) { throw 'Both visible viewports did not appear' }
             Start-Sleep -Milliseconds 500
+            $wins=[PD]::Find([uint32]$p.Id)
+            if (@($wins.Keys | Where-Object { $_ -like '*Настройки*' }).Count -gt 0) {
+              throw 'Unexpected startup settings window; inspect the sandbox profile loading'
+            }
+            Assert-SandboxConfig
+            Write-Host 'Both viewports opened using the verified Liquid Glass sandbox profile; no startup settings error window'
             $p.Refresh()
             $wgl = @($p.Modules | Where-Object { $_.ModuleName -in @('opengl32.dll','libgallium_wgl.dll') })
             foreach($localName in @('opengl32.dll','libgallium_wgl.dll')) {
@@ -191,10 +262,11 @@ jobs:
             foreach($n in $names) { $good[$n].Save((Join-Path $PWD "capture/$n.png"),[Drawing.Imaging.ImageFormat]::Png) }
           } finally {
             foreach($group in $shots.Values) { foreach($img in $group) { if($img){$img.Dispose()} } }
-            if (-not $p.HasExited) {
+            if ($p -and -not $p.HasExited) {
               Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
               [void]$p.WaitForExit(3000)
             }
+            if ($backdrop -and -not $backdrop.HasExited) { Stop-Process -Id $backdrop.Id -Force -ErrorAction SilentlyContinue }
             foreach($diagnostic in @($stdout,$stderr)) {
               $lines=@(Get-Content -LiteralPath $diagnostic -ErrorAction SilentlyContinue | Where-Object {
                 $_ -match '(?i)(error|failed|glutin|opengl|wgl|egl|graphics|display|panic|warn|not supported|unavailable|unsupported|pixel format|context)'
