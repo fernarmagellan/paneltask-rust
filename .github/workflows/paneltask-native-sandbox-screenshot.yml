@@ -84,7 +84,22 @@ jobs:
               return $b
             } catch { $b.Dispose(); throw } finally { $g.Dispose() }
           }
-          $p=Start-Process -FilePath $exe[0].FullName -WorkingDirectory $exe[0].DirectoryName -PassThru
+          $expectedExeSha = 'b548d64291f1931935834809cc3b318c459ce96ab46583cdc792f7f4a9ac55a0'
+          $actualExeSha = (Get-FileHash -LiteralPath $exe[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualExeSha -ne $expectedExeSha) { throw "Unexpected EXE SHA256: $actualExeSha" }
+          Write-Host "Verified PanelTask SHA256: $actualExeSha"
+          try {
+            Get-CimInstance -ClassName Win32_VideoController | ForEach-Object {
+              Write-Host ("Display adapter: {0}; driver {1}; status {2}" -f $_.Name,$_.DriverVersion,$_.Status)
+            }
+          } catch { Write-Host 'Display adapter information unavailable' }
+          try {
+            $gl = Get-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/opengl32.dll')
+            Write-Host ("Stock opengl32.dll file version: {0} (not a negotiated OpenGL context version)" -f $gl.VersionInfo.FileVersion)
+          } catch { Write-Host 'Stock OpenGL loader information unavailable' }
+          $stdout = Join-Path $env:APPDATA 'paneltask.stdout.log'
+          $stderr = Join-Path $env:APPDATA 'paneltask.stderr.log'
+          $p=Start-Process -FilePath $exe[0].FullName -WorkingDirectory $exe[0].DirectoryName -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
           try {
             $until=[DateTime]::UtcNow.AddSeconds(20)
             do {
@@ -124,7 +139,26 @@ jobs:
             foreach($n in $names) { $good[$n].Save((Join-Path $PWD "capture/$n.png"),[Drawing.Imaging.ImageFormat]::Png) }
           } finally {
             foreach($group in $shots.Values) { foreach($img in $group) { if($img){$img.Dispose()} } }
-            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            if (-not $p.HasExited) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              [void]$p.WaitForExit(3000)
+            }
+            foreach($diagnostic in @($stdout,$stderr)) {
+              $lines=@(Get-Content -LiteralPath $diagnostic -ErrorAction SilentlyContinue | Where-Object {
+                $_ -match '(?i)(error|failed|glutin|opengl|wgl|egl|graphics|display|panic|warn|not supported|unavailable|unsupported|pixel format|context)'
+              } | Select-Object -First 25)
+              foreach($line in $lines) {
+                $safe=[string]$line -replace '\x1B\[[0-?]*[ -/]*[@-~]',''
+                foreach($prefix in @($env:RUNNER_TEMP,$env:APPDATA,$env:USERPROFILE,$env:GITHUB_WORKSPACE)) {
+                  if ($prefix) { $safe=$safe -replace ([regex]::Escape($prefix)), '<runner-path>' }
+                }
+                $safe=$safe -replace '(?i)https?://\S+','<url>' -replace '(?i)(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_.-]+)','<redacted>'
+                $safe=$safe -replace '(?i)(token|password|secret|authorization|api[_ -]?key)\s*[:=]\s*\S+','$1=<redacted>'
+                if ($safe.Length -gt 500) { $safe=$safe.Substring(0,500) }
+                Write-Host ("PanelTask {0}: {1}" -f [IO.Path]::GetFileName($diagnostic),$safe)
+              }
+              if ($lines.Count -eq 0) { Write-Host ("No matching application diagnostics in {0}" -f [IO.Path]::GetFileName($diagnostic)) }
+            }
           }
       - uses: actions/upload-artifact@v4
         with:
