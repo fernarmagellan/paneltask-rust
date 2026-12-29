@@ -26,16 +26,18 @@ impl Chip {
         }
     }
     fn paint(&self,ui:&mut Ui,rect:Rect,c:&Config,selected:Option<Icon>)->bool {
-        let id=ui.id().with(("chip",self.icon as u8));
+        let id=ui.id().with(("chip",self.menu as u8));
         let r=ui.interact(rect,id,Sense::click());
+        r.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,&self.hint));
         let anim=if c.motion { ui.ctx().animate_bool_with_time(id,r.hovered(),0.12) }
             else if r.hovered() {1.} else {0.};
-        let on=self.active || selected==Some(self.menu);
+        let open=selected==Some(self.menu);
+        let on=self.active || open;
         let [ar,ag,ab]=c.accent;
         let accent=Color32::from_rgb(ar,ag,ab);
         let fg=ink(c);
         let alpha=|col:Color32,a:u8|Color32::from_rgba_unmultiplied(col.r(),col.g(),col.b(),a);
-        let fill=if on {alpha(accent,54)} else {alpha(fg,(14.+anim*23.) as u8)};
+        let fill=if open {alpha(accent,66)} else if on {alpha(accent,27)} else {alpha(fg,(14.+anim*23.) as u8)};
         let p=ui.painter();
         let rect=rect.shrink(if r.is_pointer_button_down_on(){1.}else{0.});
         let radius=(rect.height()/2.).min(9.);
@@ -43,8 +45,11 @@ impl Chip {
         if on || anim>0. {
             p.rect_stroke(rect,radius,Stroke::new(1_f32,alpha(accent,if on {140} else {(anim*65.) as u8})),StrokeKind::Inside);
         }
+        if r.has_focus() {
+            p.rect_stroke(rect,radius,Stroke::new(1.4_f32,glass::readable_accent(c)),StrokeKind::Inside);
+        }
         let point=if self.label.is_empty(){rect.center()} else {rect.left_center()+vec2(17.,0.)};
-        let color=if on || matches!(self.icon,Icon::Settings|Icon::Start|Icon::Clock) {accent}
+        let color=if on || matches!(self.icon,Icon::Settings|Icon::Start|Icon::Clock) {glass::readable_accent(c)}
             else if matches!(self.icon,Icon::Muted) {alpha(fg,128)} else {alpha(fg,215)};
         glyph::draw(p,point,self.icon,color);
         if !self.label.is_empty() {
@@ -148,24 +153,27 @@ impl Panel {
     pub fn bar(&mut self,ctx:&Context) {
         if !self.cfg.bar {
             self.appbar.remove();
+            self.bar_blur.sync(0,false);
             self.quick.close();
             return
         }
         let screen=win::screen()[0];
         let scale=ctx.pixels_per_point();
         let g=geometry(screen,scale,&self.cfg);
-        let [r,gc,b]=self.cfg.tint;
+        let blurred=self.bar_blur.available();
         let mut pressed=None;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("system-bar"),ViewportBuilder::default()
-            .with_title(win::BAR_TITLE).with_decorations(false)
+            .with_title(win::BAR_TITLE).with_decorations(false).with_transparent(true)
             .with_always_on_top().with_taskbar(false).with_resizable(false)
             .with_active(false).with_position([g.margin as f32/scale,g.top as f32/scale])
             .with_inner_size([g.width as f32/scale,g.height as f32/scale]),|ctx,_|{
-                CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(r,gc,b))).show(ctx,|ui|{
+                CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|{
+                    glass::paint(ui.painter(),ui.max_rect(),&self.cfg,self.cfg.bar_radius,glass::Surface::Bar,blurred,self.reflection.as_ref());
                     pressed=self.paint_bar(ui);
                 });
             });
         self.appbar.sync(screen,g.height,g.margin,g.top,self.cfg.bar_radius,scale);
+        self.bar_blur.sync(self.appbar.handle(),self.cfg.blur);
         if let Some((item,x))=pressed { self.press_chip(item,x+g.margin as f32/scale); }
     }
 

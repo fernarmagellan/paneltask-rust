@@ -1,4 +1,5 @@
 // Small Win32 boundary. Window handles are borrowed, regions transfer on success.
+use raw_window_handle::{HandleError,HasWindowHandle,RawWindowHandle,Win32WindowHandle,WindowHandle};
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::PathBuf};
 
 #[repr(C)]
@@ -117,12 +118,53 @@ pub fn tasks()->Vec<Task> {
     list
 }
 pub fn active()->isize { unsafe { GetForegroundWindow() } }
-pub fn select(hwnd:isize,minimize:bool) {
+pub fn owned_by_us(hwnd:isize)->bool {
+    let mut pid=0;
+    hwnd!=0 && unsafe { GetWindowThreadProcessId(hwnd,&mut pid) }!=0 && pid==std::process::id()
+}
+
+pub fn select(task:&Task,minimize:bool) {
     unsafe {
+        let mut pid=0;
+        let hwnd=task.id;
+        if GetWindowThreadProcessId(hwnd,&mut pid)==0 || pid==0 || pid!=task.pid { return }
         if minimize { ShowWindowAsync(hwnd,6); }
         else {
             if IsIconic(hwnd)!=0 { ShowWindowAsync(hwnd,9); }
             SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+struct NativeWindow(std::num::NonZeroIsize);
+impl HasWindowHandle for NativeWindow {
+    fn window_handle(&self)->Result<WindowHandle<'_>,HandleError> {
+        // Only wrapped immediately after the caller obtains the live window
+        // handle of its own dock or AppBar on this UI thread.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(self.0))) })
+    }
+}
+
+#[derive(Default)]
+pub struct Backdrop {
+    key:Option<(isize,bool)>,
+    available:bool,
+}
+impl Backdrop {
+    pub fn available(&self)->bool { self.available }
+
+    pub fn sync(&mut self,hwnd:isize,enabled:bool) {
+        let key=Some((hwnd,enabled));
+        if self.key==key { return }
+        let previous=self.key;
+        self.key=key;
+        self.available=false;
+        let Some(handle)=std::num::NonZeroIsize::new(hwnd) else { return };
+        let window=NativeWindow(handle);
+        if enabled {
+            self.available=window_vibrancy::apply_blur(&window,None).is_ok();
+        } else if previous==Some((hwnd,true)) {
+            let _=window_vibrancy::clear_blur(&window);
         }
     }
 }
@@ -242,6 +284,7 @@ impl AppBar {
         self.registered=false;
         *self=Self::default();
     }
+    pub fn handle(&self)->isize { self.hwnd }
     pub fn focused(&self)->bool { self.hwnd!=0 && active()==self.hwnd }
     pub fn bottom(&self)->i32 { self.y+self.dimensions[1] }
     pub fn sync(&mut self,width:i32,bar_height:i32,inset:i32,top:i32,radius:f32,scale:f32) {
