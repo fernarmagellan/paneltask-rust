@@ -1,0 +1,134 @@
+name: PanelTask sandbox screenshot
+on:
+  push:
+    branches: [dot/paneltask-sandbox-screenshot]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/dot/paneltask-sandbox-screenshot' && github.repository == 'fernarmagellan/paneltask-rust'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cfd1401f30e9673b3e3eeafe3e33b0d03c8d13d1
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: fernarmagellan/paneltask-rust
+          run-id: 52484821461
+          name: PanelTask-Windows-x64
+          path: sandbox-exe
+      - name: Capture only the two PanelTask windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne 'cfd1401f30e9673b3e3eeafe3e33b0d03c8d13d1') { throw 'Unexpected SHA' }
+          if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'No interactive desktop' }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class PD {
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int L,T,U,B; }
+            [StructLayout(LayoutKind.Sequential)] struct P { public int x,y; }
+            delegate bool Fn(IntPtr h,IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Fn f,IntPtr l);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r);
+            [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+            [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+            [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h,IntPtr d);
+            [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr d,int x,int y,int w,int h,IntPtr s,int a,int b,uint op);
+            public static Dictionary<string,IntPtr> Find(uint pid) {
+              var a=new Dictionary<string,IntPtr>(); EnumWindows((h,l)=>{uint p; GetWindowThreadProcessId(h,out p);
+                if(p==pid && IsWindowVisible(h)){var s=new StringBuilder(256);GetWindowText(h,s,256);if(s.Length>0)a[s.ToString()]=h;} return true;},IntPtr.Zero);return a;
+            }
+            public static bool OnTop(R r,uint pid) {
+              for(int x=1;x<8;x++) for(int y=1;y<4;y++) {uint p; GetWindowThreadProcessId(WindowFromPoint(new P{x=r.L+(r.U-r.L)*x/8,y=r.T+(r.B-r.T)*y/4}),out p);if(p!=pid)return false;}return true;
+            }
+          }
+          '@
+          [void][PD]::SetThreadDpiAwarenessContext([IntPtr](-4))
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP ('paneltask-' + [Guid]::NewGuid().ToString('N'))
+          $cfg = New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'PanelTask')
+          $configPath = Join-Path $cfg.FullName 'settings.json'
+          [IO.File]::WriteAllText($configPath, '{"replace":false,"bar":true,"running":false,"glass":true,"blur":true}', [Text.UTF8Encoding]::new($false))
+          if ((Get-Content -Raw $configPath | ConvertFrom-Json).replace -ne $false) { throw 'Unsafe configuration' }
+          $exe = @(Get-ChildItem sandbox-exe -Recurse -File -Filter paneltask.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one EXE' }
+          $titles = @('PanelTask','PanelTask · System')
+          $names = @('dock','top-bar')
+          $rect = @{}; $shots = @{}; $good = @{}
+          function Capture($r,[bool]$layered) {
+            $w=$r.U-$r.L; $h=$r.B-$r.T
+            $b=[Drawing.Bitmap]::new($w,$h,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $g=[Drawing.Graphics]::FromImage($b)
+            try {
+              if (-not $layered) { $g.CopyFromScreen($r.L,$r.T,0,0,[Drawing.Size]::new($w,$h),[Drawing.CopyPixelOperation]::SourceCopy) }
+              else {
+                # Native flags SRCCOPY | CAPTUREBLT; .NET rejects that combined enum.
+                $src=[PD]::GetDC([IntPtr]::Zero); if ($src -eq [IntPtr]::Zero) { throw 'No screen DC' }
+                try { $dst=$g.GetHdc(); try { if (-not [PD]::BitBlt($dst,0,0,$w,$h,$src,$r.L,$r.T,[uint32]0x40CC0020)) { throw 'BitBlt failed' } } finally { $g.ReleaseHdc($dst) } } finally { [void][PD]::ReleaseDC([IntPtr]::Zero,$src) }
+              }
+              return $b
+            } catch { $b.Dispose(); throw } finally { $g.Dispose() }
+          }
+          $p=Start-Process -FilePath $exe[0].FullName -WorkingDirectory $exe[0].DirectoryName -PassThru
+          try {
+            $until=[DateTime]::UtcNow.AddSeconds(20)
+            do {
+              if ($p.HasExited) { throw "PanelTask exited early: $($p.ExitCode)" }
+              $wins=[PD]::Find([uint32]$p.Id)
+              if ($wins.ContainsKey($titles[0]) -and $wins.ContainsKey($titles[1])) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $until)
+            if (-not ($wins.ContainsKey($titles[0]) -and $wins.ContainsKey($titles[1]))) { throw 'Both visible viewports did not appear' }
+            Start-Sleep -Milliseconds 500
+            $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+            foreach($t in $titles) {
+              $r=[PD+R]::new()
+              if (-not [PD]::GetWindowRect($wins[$t],[ref]$r) -or $r.U-$r.L -lt 48 -or $r.B-$r.T -lt 20 -or $r.B-$r.T -gt 320 -or $r.L -lt $screen.Left -or $r.U -gt $screen.Right -or $r.T -lt $screen.Top -or $r.B -gt $screen.Bottom -or -not [PD]::OnTop($r,[uint32]$p.Id)) { throw "Offscreen or occluded: $t" }
+              $rect[$t]=$r
+              $b=Capture $r $false
+              try { $l=Capture $r $true } catch { $l=$null }
+              $shots[$t]=@($b,$l)
+            }
+            if ($rect[$titles[1]].B -ge $rect[$titles[0]].T) { throw 'Unexpected viewport overlap' }
+            [void][PD]::PostMessage($wins[$titles[0]],0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+            if (-not $p.WaitForExit(5000)) { throw 'PanelTask did not close cleanly' }
+            Start-Sleep -Milliseconds 350
+            for($i=0;$i -lt 2;$i++) {
+              $t=$titles[$i]; $bg=Capture $rect[$t] $false
+              try {
+                foreach($img in $shots[$t]) {
+                  if (-not $img) { continue }
+                  $colors=[Collections.Generic.HashSet[int]]::new(); $changed=0
+                  for($x=3;$x -lt $img.Width-3;$x+=5) { for($y=3;$y -lt $img.Height-3;$y+=3) { $pixel=$img.GetPixel($x,$y).ToArgb(); [void]$colors.Add($pixel); if($pixel -ne $bg.GetPixel($x,$y).ToArgb()){$changed++} } }
+                  if($colors.Count -ge 8 -and $changed -ge 20) { $good[$names[$i]]=$img; break }
+                }
+              } finally { $bg.Dispose() }
+              if (-not $good.ContainsKey($names[$i])) { throw "Blank or unchanged capture: $t" }
+            }
+            New-Item -ItemType Directory -Path capture | Out-Null
+            foreach($n in $names) { $good[$n].Save((Join-Path $PWD "capture/$n.png"),[Drawing.Imaging.ImageFormat]::Png) }
+          } finally {
+            foreach($group in $shots.Values) { foreach($img in $group) { if($img){$img.Dispose()} } }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PanelTask-native-dock-and-top-bar
+          path: capture/*.png
+          if-no-files-found: error
+          retention-days: 2
