@@ -88,6 +88,49 @@ jobs:
           $actualExeSha = (Get-FileHash -LiteralPath $exe[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualExeSha -ne $expectedExeSha) { throw "Unexpected EXE SHA256: $actualExeSha" }
           Write-Host "Verified PanelTask SHA256: $actualExeSha"
+          # Maintainer 26.3.3 MSVC release; publisher digest on its expanded release assets.
+          $mesaSha = '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c'
+          $mesaArchive = Join-Path $env:APPDATA 'mesa3d-26.3.3-release-msvc.7z'
+          $mesaUrl = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
+          Invoke-WebRequest -Uri $mesaUrl -OutFile $mesaArchive -TimeoutSec 60 -MaximumRedirection 5
+          $actualMesaSha = (Get-FileHash -LiteralPath $mesaArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualMesaSha -ne $mesaSha) { throw "Mesa publisher-digest mismatch: $actualMesaSha" }
+          Write-Host "Verified Mesa release SHA256: $actualMesaSha"
+          $mesaDir = Join-Path $env:APPDATA 'mesa-extract'
+          $seven = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path -LiteralPath $seven -PathType Leaf)) { throw 'Preinstalled runner 7-Zip not found' }
+          $namesToExtract = @('opengl32.dll','libgallium_wgl.dll','opengl32sw.dll')
+          $archiveNames = @($namesToExtract | ForEach-Object { "x64/$_" })
+          & $seven x -y "-o$mesaDir" $mesaArchive @archiveNames
+          if ($LASTEXITCODE -ne 0) { throw '7-Zip archive extraction failed' }
+          function Assert-Amd64Dll([string]$file) {
+            $fs = [IO.File]::OpenRead($file)
+            $reader = [IO.BinaryReader]::new($fs)
+            try {
+              if ($fs.Length -lt 90 -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid DLL DOS header' }
+              $fs.Position=0x3C
+              $pe=$reader.ReadInt32()
+              if ($pe -lt 64 -or $pe -gt $fs.Length-24) { throw 'Invalid DLL PE header offset' }
+              $fs.Position=$pe
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected AMD64 DLL' }
+              $fs.Position=$pe+22
+              if (($reader.ReadUInt16() -band 0x2000) -eq 0) { throw 'PE image is not a DLL' }
+            } finally { $reader.Dispose() }
+          }
+          foreach($dll in $namesToExtract) {
+            $source = Join-Path $mesaDir "x64/$dll"
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              if ($dll -eq 'opengl32sw.dll') { continue }
+              throw "Verified release did not contain required x64 WGL DLL: $dll"
+            }
+            Assert-Amd64Dll $source
+            Copy-Item -LiteralPath $source -Destination (Join-Path $exe[0].DirectoryName $dll)
+          }
+          # App-local redirection marker as documented by Windows and the maintainer.
+          [IO.File]::WriteAllBytes(($exe[0].FullName + '.local'), [byte[]]@())
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $env:LIBGL_ALWAYS_SOFTWARE = 'true'
+          Write-Host 'Using app-local x64 Mesa WGL with GALLIUM_DRIVER=llvmpipe'
           try {
             Get-CimInstance -ClassName Win32_VideoController | ForEach-Object {
               Write-Host ("Display adapter: {0}; driver {1}; status {2}" -f $_.Name,$_.DriverVersion,$_.Status)
@@ -110,6 +153,15 @@ jobs:
             } while ([DateTime]::UtcNow -lt $until)
             if (-not ($wins.ContainsKey($titles[0]) -and $wins.ContainsKey($titles[1]))) { throw 'Both visible viewports did not appear' }
             Start-Sleep -Milliseconds 500
+            $p.Refresh()
+            $wgl = @($p.Modules | Where-Object { $_.ModuleName -in @('opengl32.dll','libgallium_wgl.dll') })
+            foreach($localName in @('opengl32.dll','libgallium_wgl.dll')) {
+              $expectedPath = Join-Path $exe[0].DirectoryName $localName
+              if (-not ($wgl | Where-Object { $_.ModuleName -eq $localName -and $_.FileName -eq $expectedPath })) {
+                throw "PanelTask did not load expected app-local WGL DLL: $localName"
+              }
+            }
+            Write-Host 'PanelTask opened both viewports and loaded both verified app-local WGL DLLs'
             $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
             foreach($t in $titles) {
               $r=[PD+R]::new()
