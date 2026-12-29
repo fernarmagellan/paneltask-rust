@@ -33,14 +33,15 @@ impl Panel {
                                 if ui.button(*name).clicked() { c.preset(i); }
                             }
                         });
-                        if ui.checkbox(&mut c.glass,"Liquid Glass · тонкий контур").changed() && c.glass {
+                        if ui.checkbox(&mut c.glass,"Liquid Glass · блики и объёмная кромка").changed() && c.glass {
                             if c.opacity==255 { c.opacity=195; }
                         }
-                        if ui.checkbox(&mut c.blur,"Размытие фона Windows").changed() && c.blur && c.opacity==255 {
+                        if ui.checkbox(&mut c.blur,"Системное размытие дока и верхней панели").changed() && c.blur && c.opacity==255 {
                             c.opacity=165;
                         }
-                        ui.add(Slider::new(&mut c.opacity,20..=255).text("Плотность цвета"));
-                        ui.add_enabled(c.glass,Slider::new(&mut c.shine,0..=90).text("Яркость контура"));
+                        ui.add(Slider::new(&mut c.opacity,185..=255).text("Плотность цвета"));
+                        ui.weak("Без системного размытия и в меню подложка непрозрачная, чтобы сохранить читаемость.");
+                        ui.add_enabled(c.glass,Slider::new(&mut c.shine,0..=90).text("Интенсивность бликов"));
                         ui.horizontal(|ui|{
                             ui.color_edit_button_srgb(&mut c.tint); ui.label("Стекло");
                             ui.color_edit_button_srgb(&mut c.accent); ui.label("Активное окно");

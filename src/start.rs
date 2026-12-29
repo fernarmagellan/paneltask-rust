@@ -65,7 +65,8 @@ impl Panel {
         }
         let [l,t,r,b]=win::work_area().map(|n|n as f32/ctx.pixels_per_point());
         let top=t.max(if self.cfg.bar { self.cfg.bar_height+self.cfg.bar_top } else {0.})+8.;
-        let size=vec2((r-l-24.).clamp(280.,480.),(b-top-20.).clamp(240.,540.));
+        let (size,pos)=popup_bounds([l,t,r,b],
+            vec2((r-l-24.).clamp(180.,480.),(b-top-20.).clamp(180.,540.)),pos2(l+12.,top));
         let opening=self.start.focus;
         let mut selected=None;
         let mut context_path=None;
@@ -73,19 +74,21 @@ impl Panel {
         let mut tray=false;
         let mut system=false;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("launcher"),
-            ViewportBuilder::default().with_title(TITLE).with_position([l+12.,top])
-                .with_inner_size(size).with_active(true).with_taskbar(false)
+            ViewportBuilder::default().with_title(TITLE).with_position(pos)
+                .with_inner_size(size).with_active(true).with_taskbar(false).with_transparent(true)
                 .with_always_on_top().with_resizable(false).with_decorations(false),
             |ctx,_|{
                 if opening { ctx.send_viewport_cmd(ViewportCommand::Focus); }
                 let focused=ctx.input(|i|i.focused);
                 if ctx.input(|i|i.viewport().close_requested() || i.key_pressed(Key::Escape)) ||
-                    (self.start.had_focus && !focused) { self.start.visible=false; }
+                    (self.start.had_focus && !focused && !self.appbar.focused()) { self.start.visible=false; return }
                 self.start.had_focus|=focused;
-                let panel=Frame::NONE.fill(Color32::from_rgb(22,20,30)).inner_margin(16);
+                let panel=Frame::NONE.inner_margin(16);
                 CentralPanel::default().frame(panel).show(ctx,|ui|{
-                    let accent=Color32::from_rgb(244,160,113);
-                    ui.visuals_mut().override_text_color=Some(Color32::from_rgb(238,235,244));
+                    glass::paint(ui.painter(),ui.max_rect().expand(16.),&self.cfg,14.,glass::Surface::Popup,false,self.reflection.as_ref());
+                    let accent=glass::readable_accent(&self.cfg);
+                    let fg=ink(&self.cfg);
+                    glass::visuals(ui,&self.cfg);
                     ui.spacing_mut().item_spacing=vec2(8.,8.);
                     ui.horizontal(|ui|{
                         ui.heading(RichText::new("Пуск").size(23.).color(accent));
@@ -105,7 +108,8 @@ impl Panel {
                     let q=&self.start.query;
                     let pinned:Vec<_>=self.cfg.pins.iter().filter(|p|matches_query(p,q)).cloned().collect();
                     let apps:Vec<_>=self.start.apps.iter().filter(|p|matches_query(p,q)).cloned().collect();
-                    if ui.input(|i|i.key_pressed(Key::Enter)) && (field.has_focus()||field.lost_focus()) {
+                    if !q.trim().is_empty() && ui.input(|i|i.key_pressed(Key::Enter))
+                            && (field.has_focus()||field.lost_focus()) {
                         selected=pinned.first().or_else(||apps.first()).cloned();
                     }
                     let mut scroll=ScrollArea::vertical().auto_shrink([false,false]);
@@ -117,19 +121,25 @@ impl Panel {
                                 for path in &pinned {
                                     let name=title(path);
                                     let (rect,resp)=ui.allocate_exact_size(vec2(78.,64.),Sense::click());
-                                    let fill=if resp.hovered() {54} else {34};
-                                    ui.painter().rect_filled(rect,9.,Color32::from_rgb(fill,fill,fill+10));
+                                    resp.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,&name));
+                                    let fill=if resp.is_pointer_button_down_on() {56} else if resp.hovered() {35} else {19};
+                                    ui.painter().rect_filled(rect,9.,Color32::from_rgba_unmultiplied(fg.r(),fg.g(),fg.b(),fill));
+                                    if resp.has_focus() {
+                                        ui.painter().rect_stroke(rect.shrink(1.),9.,Stroke::new(1_f32,accent),StrokeKind::Inside);
+                                    }
                                     let center=rect.center()-vec2(0.,9.);
-                                    if let Some(tex)=self.texture(ctx,path) {
-                                        ui.painter().image(tex,Rect::from_center_size(center,Vec2::splat(28.)),
+                                    if let Some((tex,source_size))=self.texture(ctx,path) {
+                                        ui.painter().image(tex,fit_icon(center,28.,source_size),
                                             Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
                                     } else {
                                         ui.painter().text(center,Align2::CENTER_CENTER,name.chars().next().unwrap_or('?'),
                                             FontId::proportional(22.),accent);
                                     }
-                                    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
-                                        rect.center()+vec2(0.,18.),Align2::CENTER_CENTER,
-                                        name.chars().take(11).collect::<String>(),FontId::proportional(12.),Color32::WHITE);
+                                    let label=Label::new(RichText::new(&name).size(12.)).truncate();
+                                    let text_rect=Rect::from_center_size(rect.center()+vec2(0.,18.),vec2(rect.width()-12.,18.));
+                                    ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Center)),|ui|{
+                                        ui.add(label);
+                                    });
                                     let resp=resp.on_hover_text(name);
                                     if resp.secondary_clicked() || (resp.clicked() && ui.input(|i|i.modifiers.ctrl)) {
                                         context_path=Some(path.clone());
@@ -151,7 +161,7 @@ impl Panel {
                     });
                 });
             });
-        if opening { win::focus_title(TITLE); self.start.focus=false; }
+        if opening { win::focus_popup(TITLE,Some(14.)); self.start.focus=false; }
         if let Some(path)=context_path {
             self.start.visible=false;
             self.app_menu(&path,None);

@@ -5,6 +5,7 @@ mod shell;
 mod bar;
 mod quick;
 mod glyph;
+mod glass;
 mod start;
 mod actions;
 mod win;
@@ -34,7 +35,11 @@ fn main()->eframe::Result<()> {
         .with_decorations(false).with_transparent(true).with_resizable(false)
         .with_always_on_top().with_taskbar(false).with_inner_size([320.,64.]);
     eframe::run_native("PanelTask",eframe::NativeOptions{viewport,..Default::default()},
-        Box::new(|_|Ok(Box::new(Panel::new()))))
+        Box::new(|cc|{
+            let mut panel=Panel::new();
+            panel.reflection=cc.gl.as_deref().and_then(glass::GlReflection::new);
+            Ok(Box::new(panel))
+        }))
 }
 
 struct Panel {
@@ -45,7 +50,8 @@ struct Panel {
     poll:Instant, active:isize, appbar:win::AppBar,
     guard:shell::Guard, dirty:Option<Instant>, language:String,
     status:status::Status, updates:std::sync::mpsc::Receiver<status::Status>,
-    blurred:Option<bool>,  quit:bool,
+    dock_blur:win::Backdrop, bar_blur:win::Backdrop,
+    reflection:Option<std::sync::Arc<glass::GlReflection>>, quit:bool,
 }
 
 impl Panel {
@@ -59,14 +65,12 @@ impl Panel {
             tasks:vec![],poll:Instant::now()-Duration::from_secs(1),active:0,
             appbar:win::AppBar::default(),guard:shell::Guard::default(),dirty:None,
             status:status::Status::default(),updates:status::start(),language:String::new(),
-            blurred:None,quit:false }
+            dock_blur:win::Backdrop::default(),bar_blur:win::Backdrop::default(),reflection:None,quit:false }
     }
 
     fn refresh(&mut self) {
         self.poll=Instant::now();
         self.tasks=if self.cfg.running { win::tasks() } else { vec![] };
-        let fg=win::active();
-        if self.tasks.iter().any(|t|t.id==fg) { self.active=fg; }
         self.language=win::language();
         if let Ok(status)=self.updates.try_recv() {
             self.quick.record(&status);
@@ -86,26 +90,21 @@ impl Panel {
         let height=((c.size+2.*c.padding+12.)*scale).round() as i32;
         let offset=(c.offset*scale).round() as i32;
         let x=match c.align {0=>left+offset,2=>right-width-offset,_=>(left+right-width)/2};
-        let handle=frame.window_handle().unwrap();
+        let Ok(handle)=frame.window_handle() else { return };
         let RawWindowHandle::Win32(raw)=handle.as_raw() else { return };
         self.hwnd=raw.hwnd.get();
         win::place(raw.hwnd.get(),x.clamp(left,(right-width).max(left)),bottom-height-offset,width,height);
         let actual=ctx.screen_rect().size();
         let key=Id::new("region");
-        let region=(actual,c.radius,scale);
-        if ctx.data(|d|d.get_temp::<(Vec2,f32,f32)>(key))!=Some(region) {
-            win::round(raw.hwnd.get(),c.radius);
+        let region=(self.hwnd,actual,c.radius,scale);
+        if ctx.data(|d|d.get_temp::<(isize,Vec2,f32,f32)>(key))!=Some(region)
+                && win::round(self.hwnd,c.radius) {
             ctx.data_mut(|d|d.insert_temp(key,region));
         }
-        if self.blurred!=Some(c.blur) {
-            let result=if c.blur { window_vibrancy::apply_blur(frame,None) }
-                else { window_vibrancy::clear_blur(frame) };
-            if result.is_err() { self.message="Системный блюр недоступен".into(); }
-            self.blurred=Some(c.blur);
-        }
+        self.dock_blur.sync(self.hwnd,c.blur);
     }
 
-    fn texture(&mut self,ctx:&Context,path:&Path)->Option<TextureId> {
+    fn texture(&mut self,ctx:&Context,path:&Path)->Option<(TextureId,[usize;2])> {
         let source=self.cfg.icons.get(path).map(PathBuf::as_path).unwrap_or(path);
         self.icons.entry(source.to_owned()).or_insert_with(|| {
             let img=if source.extension().is_some_and(|s|s.eq_ignore_ascii_case("exe")) {
@@ -117,20 +116,30 @@ impl Panel {
                 })
             }?;
             Some(ctx.load_texture("app",img,TextureOptions::LINEAR))
-        }).as_ref().map(TextureHandle::id)
+        }).as_ref().map(|texture|(texture.id(),texture.size()))
     }
 
     fn button(&mut self,ui:&mut Ui,path:Option<&Path>,title:&str,active:bool)->Response {
         let tex=path.and_then(|p|self.texture(ui.ctx(),p));
         let c=&self.cfg;
         let (rect,r)=ui.allocate_exact_size(Vec2::splat(c.size+12.),Sense::click());
-        let hover=if c.motion {ui.ctx().animate_bool_with_time(r.id,r.hovered(),c.speed)} else {0.};
-        let center=rect.center()-vec2(0.,hover*2.);
-        let size=(c.size*(1.+hover*(c.zoom-1.))).min(c.size+10.);
+        r.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,title));
+        let hover=if c.motion {ui.ctx().animate_bool_with_time(r.id,r.hovered(),c.speed)}
+            else if r.hovered() {1.} else {0.};
+        let motion=if c.motion {hover} else {0.};
+        let pressed=r.is_pointer_button_down_on();
+        let center=rect.center()+vec2(0.,if pressed {1.} else {-motion*2.});
+        let size=(c.size*(1.+motion*(c.zoom-1.))).min(rect.width()-8.);
         let p=ui.painter();
-        p.rect_filled(rect,10.,Color32::from_white_alpha((hover*38.) as u8));
-        if let Some(t)=tex {
-            p.image(t,Rect::from_center_size(center,Vec2::splat(size)),
+        let fg=ink(c);
+        let tone=Color32::from_rgba_unmultiplied(fg.r(),fg.g(),fg.b(),
+            if pressed {46} else if active {18+(hover*22.) as u8} else {(hover*32.) as u8});
+        p.rect_filled(rect.shrink(1.),10.,tone);
+        if r.has_focus() {
+            p.rect_stroke(rect.shrink(1.),10.,Stroke::new(1_f32,glass::readable_accent(c)),StrokeKind::Inside);
+        }
+        if let Some((t,source_size))=tex {
+            p.image(t,fit_icon(center,size,source_size),
                 Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
         } else if path.is_none() {
             for i in -1..=1 { p.circle_filled(center+vec2(i as f32*size*0.26,0.),size*0.075,ink(c)); }
@@ -139,7 +148,7 @@ impl Panel {
             p.text(center,Align2::CENTER_CENTER,ch,FontId::proportional(size*0.75),ink(c));
         }
         if active {
-            p.rect_filled(Rect::from_center_size(rect.center_bottom()-vec2(0.,1.),vec2(15.,3.)),2.,Color32::from_rgb(c.accent[0],c.accent[1],c.accent[2]));
+            p.rect_filled(Rect::from_center_size(rect.center_bottom()-vec2(0.,2.5),vec2(15.,3.)),2.,Color32::from_rgb(c.accent[0],c.accent[1],c.accent[2]));
         }
         r.on_hover_text(title)
     }
@@ -147,13 +156,8 @@ impl Panel {
     fn dock(&mut self,ui:&mut Ui) {
         let rect=ui.max_rect();
         let c=&self.cfg;
-        let [r,g,b]=c.tint;
-        ui.painter().rect_filled(rect,c.radius,Color32::from_rgba_unmultiplied(r,g,b,c.opacity));
-        if c.glass {
-            let p=ui.painter();
-            let edge=Color32::from_rgba_unmultiplied(205,216,235,c.shine.min(90));
-            p.rect_stroke(rect.shrink(0.5),c.radius,Stroke::new(1_f32,edge),StrokeKind::Inside);
-        }
+        glass::paint(ui.painter(),rect,c,c.radius,glass::Surface::Dock,self.dock_blur.available(),self.reflection.as_ref());
+        glass::visuals(ui,c);
         let padding=c.padding;
         ui.spacing_mut().item_spacing.x=c.gap;
         ui.horizontal_centered(|ui|{
@@ -164,14 +168,14 @@ impl Panel {
             } else if menu.clicked() {
                 self.preferences();
             }
-            ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+            ScrollArea::horizontal().id_salt("dock-items").scroll_bar_visibility(scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui,|ui|{
                 ui.horizontal_centered(|ui|{
                     for path in self.cfg.pins.clone() {
-                        self.dock_item(ui,&path,None);
+                        ui.push_id(("pin",&path),|ui|self.dock_item(ui,&path,None));
                     }
                     for task in self.tasks.clone() {
-                        self.dock_item(ui,&task.path,Some(&task));
+                        ui.push_id(("task",task.id,task.pid),|ui|self.dock_item(ui,&task.path,Some(&task)));
                     }
                     ui.add_space(padding);
                 });
@@ -180,11 +184,29 @@ impl Panel {
     }
 }
 
-fn ink(c:&Config)->Color32 {
-    if c.tint[1]>160 {Color32::from_rgb(22,32,48)} else {Color32::WHITE}
+fn ink(c:&Config)->Color32 { glass::foreground(c.tint) }
+
+fn fit_icon(center:Pos2,side:f32,[width,height]:[usize;2])->Rect {
+    let [w,h]=[width.max(1) as f32,height.max(1) as f32];
+    Rect::from_center_size(center,vec2(w,h)*(side/w.max(h)))
+}
+
+fn tracked_window(old:isize, foreground:isize, own_focus:bool, tasks:&[win::Task])->isize {
+    let candidate=if own_focus {old} else {foreground};
+    if tasks.iter().any(|task|task.id==candidate) {candidate} else {0}
+}
+
+fn popup_bounds(work:[f32;4],preferred:Vec2,origin:Pos2)->(Vec2,Pos2) {
+    let [l,t,r,b]=work;
+    let size=preferred.min(vec2((r-l).max(1.),(b-t).max(1.))).max(Vec2::splat(1.));
+    let pos=pos2(origin.x.clamp(l,(r-size.x).max(l)),origin.y.clamp(t,(b-size.y).max(t)));
+    (size,pos)
 }
 
 impl eframe::App for Panel {
+    fn on_exit(&mut self,gl:Option<&eframe::glow::Context>) {
+        if let (Some(gl),Some(shader))=(gl,self.reflection.take()) { shader.destroy(gl); }
+    }
     fn clear_color(&self,_:&Visuals)->[f32;4] { [0.;4] }
     fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame) {
         if self.settings_signal.take() { self.preferences(); }
@@ -192,6 +214,8 @@ impl eframe::App for Panel {
             self.tray_until=None;
         }
         if self.poll.elapsed()>=Duration::from_millis(500) { self.refresh(); }
+        let foreground=win::active();
+        self.active=tracked_window(self.active,foreground,win::owned_by_us(foreground),&self.tasks);
         self.quick.track_target();
         self.position(ctx,frame);
         CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|self.dock(ui));
@@ -201,11 +225,13 @@ impl eframe::App for Panel {
         if self.open {
             let title="PanelTask • Настройки";
             let raise=std::mem::take(&mut self.raise);
+            let work=win::work_area().map(|n|n as f32/ctx.pixels_per_point());
+            let (size,pos)=popup_bounds(work,vec2(570.,550.),pos2(work[0]+90.,work[1]+90.));
             ctx.show_viewport_immediate(ViewportId::from_hash_of("preferences"),
                 ViewportBuilder::default().with_title(title).with_active(true)
                 .with_always_on_top().with_taskbar(true)
-                .with_inner_size([570.,550.]).with_min_inner_size([440.,390.])
-                .with_position([90.,90.]),|ctx,_|{
+                .with_inner_size(size).with_min_inner_size(size.min(vec2(440.,390.)))
+                .with_position(pos),|ctx,_|{
                     if raise {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -243,6 +269,26 @@ impl Drop for Panel {
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
+
+    #[test]
+    fn active_task_only_survives_our_own_focus_and_a_live_window() {
+        let task=win::Task{id:12,pid:3,title:"App".into(),path:PathBuf::from("app.exe")};
+        let tasks=[task];
+        assert_eq!(tracked_window(0,12,false,&tasks),12);
+        assert_eq!(tracked_window(12,99,true,&tasks),12);
+        assert_eq!(tracked_window(12,99,false,&tasks),0);
+        assert_eq!(tracked_window(12,99,true,&[]),0);
+    }
+
+    #[test]
+    fn fitted_icons_and_popovers_remain_in_bounds() {
+        let rect=fit_icon(pos2(10.,10.),32.,[96,48]);
+        assert_eq!(rect.size(),vec2(32.,16.));
+        assert_eq!(rect.center(),pos2(10.,10.));
+        let (size,pos)=popup_bounds([0.,0.,290.,270.],vec2(332.,393.),pos2(270.,110.));
+        assert_eq!(size,vec2(290.,270.));
+        assert_eq!(pos,pos2(0.,0.));
+    }
 
     #[test]
     fn dock_button_opens_preferences_and_requests_focus() {

@@ -101,7 +101,7 @@ impl Panel {
             Action::Launch=>self.launch(path),
             Action::Folder=>if let Some(dir)=path.parent() { self.launch(dir); },
             Action::Activate|Action::Minimize=>if let Some(t)=task {
-                win::select(t.id,matches!(action,Action::Minimize));
+                win::select(t,matches!(action,Action::Minimize));
             },
             Action::Close(t)=>{
                 if !win::request_close(t) {
@@ -117,14 +117,17 @@ impl Panel {
         let title=path.file_stem().unwrap_or_default().to_string_lossy();
         let active=task.is_some_and(|t|t.id==self.active);
         let r=self.button(ui,Some(path),task.map_or(title.as_ref(),|t|t.title.as_str()),active);
-        if r.secondary_clicked() || (r.clicked() && ui.input(|i|i.modifiers.ctrl)) {
+        if r.secondary_clicked() || (r.clicked() && ui.input(|i|i.modifiers.ctrl))
+            || (r.has_focus() && ui.input(|i|i.modifiers.shift && i.key_pressed(Key::F10))) {
             self.app_menu(path,task);
         } else if r.middle_clicked() {
             self.launch(path);
         } else if r.clicked() {
             if let Some(t)=task {
-                win::select(t.id,active);
-                self.active=if active {0} else {t.id};
+                let foreground=win::active();
+                let minimize=foreground==t.id || (win::owned_by_us(foreground) && active);
+                win::select(t,minimize);
+                self.poll=Instant::now()-Duration::from_secs(1);
             } else { self.launch(path); }
         }
     }

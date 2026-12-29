@@ -55,13 +55,13 @@ fn shift_month(date:NaiveDate,forward:bool)->NaiveDate {
         .unwrap_or(first)
 }
 
-fn calendar(ui:&mut Ui,month:&mut Option<NaiveDate>,accent:Color32) {
+fn calendar(ui:&mut Ui,month:&mut Option<NaiveDate>,accent:Color32,accent_ink:Color32) {
     let today=Local::now().date_naive();
     let first=month.unwrap_or(today).with_day(1).unwrap();
     let months=["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
     ui.horizontal(|ui|{
         if ui.button(" ◀ ").clicked() { *month=Some(shift_month(first,false)); }
-        ui.add_sized([205.,25.],Label::new(RichText::new(format!("{}  {}",months[first.month0() as usize],first.year())).strong()));
+        ui.add_sized([(ui.available_width()-43.).clamp(30.,205.),25.],Label::new(RichText::new(format!("{}  {}",months[first.month0() as usize],first.year())).strong()));
         if ui.button(" ▶ ").clicked() { *month=Some(shift_month(first,true)); }
     });
     let (rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),172.),Sense::hover());
@@ -76,7 +76,7 @@ fn calendar(ui:&mut Ui,month:&mut Option<NaiveDate>,accent:Color32) {
         let i=offset+d as usize-1;
         let point=rect.min+vec2((i%7) as f32*width+width/2.,34.+(i/7) as f32*25.);
         if date==today { ui.painter().circle_filled(point,12.,accent); }
-        let color=if date==today {Color32::BLACK} else {ui.visuals().text_color()};
+        let color=if date==today {accent_ink} else {ui.visuals().text_color()};
         ui.painter().text(point,Align2::CENTER_CENTER,d.to_string(),FontId::proportional(13.),color);
     }
     if row(ui,"Сегодня") { *month=None; }
@@ -160,7 +160,7 @@ impl Panel {
             Audio|Muted=>self.quick_audio(ui),
             Network|Bluetooth=>self.quick_radio(ui,icon==Network),
             Clock=>{
-                calendar(ui,&mut self.quick.month,accent);
+                calendar(ui,&mut self.quick.month,glass::accent(&self.cfg),glass::on_accent(&self.cfg));
                 if ui.checkbox(&mut self.cfg.seconds,"Показывать секунды").changed() {
                     self.dirty=Some(Instant::now());
                 }
@@ -218,21 +218,22 @@ impl Panel {
         let opening=std::mem::take(&mut self.quick.opening);
         let title=format!("{TITLE} · {}",item as u8);
         let scale=ctx.pixels_per_point();
-        let [sw,sh]=win::screen().map(|n|n as f32/scale);
-        let x=(self.quick.anchor-WIDTH/2.).clamp(6.,(sw-WIDTH-6.).max(6.));
+        let work=win::work_area().map(|n|n as f32/scale);
+        let x=self.quick.anchor-WIDTH/2.;
         let y=self.appbar.bottom() as f32/scale+7.;
         let height:f32=match item {
             Clock=>393.,Cpu|Ram=>263.,Audio=>195.,Network=>258.,Bluetooth=>219.,
             Power=>212.,Language=>256.,_=>if self.status.power.is_empty() {345.} else {384.}
         };
-        let h=height.min((sh-y-75.).max(120.));
-        let [r,g,b]=self.cfg.tint;
-        let [a1,a2,a3]=self.cfg.accent;
-        let accent=Color32::from_rgb(a1,a2,a3);
+        let [left,top,right,bottom]=work;
+        let padded=if right-left>=32. && bottom-top>=32. {[left+6.,top+6.,right-6.,bottom-6.]} else {work};
+        let h=height.min((padded[3]-y).max(120.));
+        let (size,pos)=popup_bounds(padded,vec2(WIDTH,h),pos2(x,y));
+        let accent=glass::readable_accent(&self.cfg);
         ctx.show_viewport_immediate(ViewportId::from_hash_of(("quick",item as u8)),
             ViewportBuilder::default().with_title(&title).with_decorations(false)
-                .with_resizable(false).with_always_on_top().with_taskbar(false).with_active(true)
-                .with_inner_size([WIDTH,h]).with_position([x,y]),|ctx,_|{
+                .with_resizable(false).with_always_on_top().with_taskbar(false).with_active(true).with_transparent(true)
+                .with_inner_size(size).with_position(pos),|ctx,_|{
                 if opening { ctx.send_viewport_cmd(ViewportCommand::Focus); }
                 let focused=ctx.input(|i|i.focused);
                 if ctx.input(|i|i.key_pressed(Key::Escape)||i.viewport().close_requested()) ||
@@ -241,10 +242,9 @@ impl Panel {
                     return
                 }
                 self.quick.focused|=focused;
-                CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(r,g,b)).inner_margin(14)).show(ctx,|ui|{
-                    let mut visuals=if g>160 { Visuals::light() } else { Visuals::dark() };
-                    visuals.selection.bg_fill=accent;
-                    ui.style_mut().visuals=visuals;
+                CentralPanel::default().frame(Frame::NONE.inner_margin(14)).show(ctx,|ui|{
+                    glass::paint(ui.painter(),ui.max_rect().expand(14.),&self.cfg,14.,glass::Surface::Popup,false,self.reflection.as_ref());
+                    glass::visuals(ui,&self.cfg);
                     ui.spacing_mut().item_spacing=vec2(7.,7.);
                     ui.horizontal(|ui|{
                         let (rect,_)=ui.allocate_exact_size(Vec2::splat(22.),Sense::hover());
